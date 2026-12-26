@@ -15,19 +15,21 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define TS 16
 #define MW 30
 #define MH 17
-#define MAGIC 0x4641524E
+#define MAGIC 0x4641524F
 enum { GRASS, SOIL, WET, WATER, HOUSE, SHOP, TREE };
-enum { HOE, CAN, SEED, HAND, ROD, TOOLS };
-enum { K_USE = 1, K_PREV = 2, K_NEXT = 4, K_INV = 8, K_BACK = 16, K_UP = 32, K_DOWN = 64, K_SAVE = 128 };
+enum { NONE, HOE, CAN, SEED, HAND, ROD, FRUIT, FISH };
+#define held() (g.inv[g.tool])
+enum { K_USE = 1, K_PREV = 2, K_NEXT = 4, K_INV = 8, K_BACK = 16, K_UP = 32, K_DOWN = 64, K_SAVE = 128, K_LEFT = 256, K_RIGHT = 512 };
 enum { PLAY, INVENTORY, STORE };
 
 typedef struct {
     int magic, day, money, seeds, energy, x, y, tool, fruit, fish;
+    unsigned char inv[36]; /* slots 0..8 = hotbar */
     unsigned char map[MH][MW], crop[MH][MW]; /* crop: 0 none, 1..4 growth */
 } Game;
 
 /* not saved */
-static int screen_id, sel, tick, walk, swing, fishing, fish_t, moving;
+static int cur, picked = -1, screen_id, sel, tick, walk, swing, fishing, fish_t, moving;
 static unsigned int rnd = 12345;
 
 static Game g;
@@ -76,9 +78,10 @@ static void new_game(void) {
     memset(&g, 0, sizeof g);
     g.magic = MAGIC; g.day = 1; g.money = 50; g.seeds = 10; g.energy = 100;
     g.x = 4 * TS; g.y = 5 * TS;
+    for (int i = 0; i < 7; i++) g.inv[i] = i + 1;
     for (int y = 0; y < MH; y++)
         for (int x = 0; x < MW; x++)
-            if (x == 0 || x == MW - 1 || y == 1 || y == MH - 1) g.map[y][x] = TREE;
+            if (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) g.map[y][x] = TREE;
     for (int y = 2; y < 5; y++) {
         for (int x = 2; x < 6; x++) g.map[y][x] = HOUSE;
         for (int x = 12; x < 16; x++) g.map[y][x] = SHOP;
@@ -125,17 +128,18 @@ static void action(void) {
     unsigned char *t = &g.map[y][x], *c = &g.crop[y][x];
     if (*t == HOUSE) { sleep_day(); return; }
     if (*t == SHOP) { screen_id = STORE; sel = 0; return; }
-    if (g.tool == HAND) {
+    if (held() == HAND) {
         if (*c == 4) { *c = 0; g.fruit++; swing = 12; say("FRUIT IN BAG"); }
         return;
     }
+    if (held() == NONE || held() >= FRUIT) return;
     if (g.energy < 2) { say("TOO TIRED  GO SLEEP"); return; }
-    if (g.tool == HOE && *t == GRASS) *t = SOIL;
-    else if (g.tool == CAN && *t == SOIL) *t = WET;
-    else if (g.tool == SEED && (*t == SOIL || *t == WET) && !*c) {
+    if (held() == HOE && *t == GRASS) *t = SOIL;
+    else if (held() == CAN && *t == SOIL) *t = WET;
+    else if (held() == SEED && (*t == SOIL || *t == WET) && !*c) {
         if (!g.seeds) { say("NO SEEDS"); return; }
         g.seeds--; *c = 1; g.money += 15; say("PLANTED  PLUS 15");
-    } else if (g.tool == ROD && *t == WATER) {
+    } else if (held() == ROD && *t == WATER) {
         rnd = rnd * 1103515245u + 12345u + tick;
         fishing = 1; fish_t = 60 + (rnd >> 16) % 150;
         say("WAIT FOR THE BITE");
@@ -184,7 +188,15 @@ static void update(int hit, int dx, int dy) {
         return;
     }
     if (screen_id == INVENTORY) {
-        if (hit & (K_INV | K_BACK)) screen_id = PLAY;
+        if (hit & K_LEFT) cur = cur / 9 * 9 + (cur + 8) % 9;
+        if (hit & K_RIGHT) cur = cur / 9 * 9 + (cur + 1) % 9;
+        if (hit & K_UP) cur = (cur + 27) % 36;
+        if (hit & K_DOWN) cur = (cur + 9) % 36;
+        if (hit & K_USE) {
+            if (picked < 0) { if (g.inv[cur]) picked = cur; }
+            else { unsigned char t = g.inv[cur]; g.inv[cur] = g.inv[picked]; g.inv[picked] = t; picked = -1; }
+        }
+        if (hit & (K_INV | K_BACK)) { screen_id = PLAY; picked = -1; }
         return;
     }
     if (fishing) {
@@ -203,9 +215,9 @@ static void update(int hit, int dx, int dy) {
     moving = dx || dy;
     move(dx, dy);
     if (moving) walk++;
-    if (hit & K_PREV) g.tool = (g.tool + TOOLS - 1) % TOOLS;
-    if (hit & K_NEXT) g.tool = (g.tool + 1) % TOOLS;
-    if (hit & K_INV) screen_id = INVENTORY;
+    if (hit & K_PREV) g.tool = (g.tool + 8) % 9;
+    if (hit & K_NEXT) g.tool = (g.tool + 1) % 9;
+    if (hit & K_INV) { screen_id = INVENTORY; cur = g.tool; return; }
     if (hit & K_USE) action();
     if (hit & K_SAVE) save_game();
 }
@@ -295,8 +307,8 @@ static void player(void) {
     if (swing) {
         int tx, ty; target(&tx, &ty);
         int cx = tx * TS + 8, cy = ty * TS + 8 - swing / 2;
-        if (g.tool == HOE) { rect(cx - 1, cy - 6, 2, 10, RGB(130, 84, 48)); rect(cx - 4, cy - 8, 8, 3, RGB(190, 196, 204)); }
-        else if (g.tool == CAN) for (int i = 0; i < 4; i++) rect(cx - 6 + i * 4, cy - 6 + (tick + i * 3) % 10, 2, 3, RGB(140, 204, 255));
+        if (held() == HOE) { rect(cx - 1, cy - 6, 2, 10, RGB(130, 84, 48)); rect(cx - 4, cy - 8, 8, 3, RGB(190, 196, 204)); }
+        else if (held() == CAN) for (int i = 0; i < 4; i++) rect(cx - 6 + i * 4, cy - 6 + (tick + i * 3) % 10, 2, 3, RGB(140, 204, 255));
         else disc(cx, cy - 4, 2, RGB(255, 230, 90));
     }
 }
@@ -307,8 +319,36 @@ static void panel(const char *title) {
     text(116, 72, title, RGB(120, 40, 30));
 }
 
+static void icon(int x, int y, int it) {
+    unsigned int wood = RGB(150, 98, 52), iron = RGB(205, 212, 222);
+    int n = it == SEED ? g.seeds : it == FRUIT ? g.fruit : it == FISH ? g.fish : -1;
+    if (!it || !n) return;
+    if (it == HOE) { for (int i = 0; i < 12; i++) rect(x + 3 + i, y + 16 - i, 2, 2, wood); rect(x + 9, y + 3, 9, 3, iron); rect(x + 16, y + 5, 3, 5, iron); }
+    if (it == CAN) { rect(x + 5, y + 8, 9, 9, RGB(90, 150, 210)); rect(x + 7, y + 5, 5, 3, iron); rect(x + 14, y + 9, 4, 2, iron); rect(x + 17, y + 6, 2, 4, iron); rect(x + 2, y + 9, 3, 6, iron); }
+    if (it == SEED) { rect(x + 5, y + 4, 11, 13, RGB(214, 180, 120)); rect(x + 5, y + 4, 11, 3, wood); disc(x + 10, y + 12, 3, RGB(70, 170, 60)); }
+    if (it == HAND) { rect(x + 6, y + 9, 9, 8, RGB(240, 196, 160)); for (int i = 0; i < 4; i++) rect(x + 6 + i * 3, y + 3 + (i == 0 || i == 3), 2, 7, RGB(240, 196, 160)); rect(x + 3, y + 10, 3, 4, RGB(240, 196, 160)); }
+    if (it == ROD) { for (int i = 0; i < 14; i++) rect(x + 3 + i, y + 16 - i, 2, 2, wood); rect(x + 17, y + 4, 1, 10, iron); disc(x + 17, y + 15, 2, RGB(230, 60, 50)); }
+    if (it == FRUIT) { disc(x + 10, y + 11, 6, RGB(228, 80, 36)); rect(x + 9, y + 3, 3, 3, RGB(60, 160, 60)); rect(x + 7, y + 8, 2, 2, RGB(255, 180, 110)); }
+    if (it == FISH) { disc(x + 9, y + 10, 5, RGB(70, 130, 200)); rect(x + 15, y + 6, 3, 9, RGB(70, 130, 200)); rect(x + 6, y + 8, 2, 2, RGB(255, 255, 255)); }
+    if (n >= 0) {
+        char s[12];
+        snprintf(s, sizeof s, "%d", n);
+        int tx = x + 23 - (int)strlen(s) * 8;
+        text(tx + 1, y + 12, s, RGB(0, 0, 0));
+        text(tx, y + 11, s, RGB(255, 255, 255));
+    }
+}
+
+static void slot(int x, int y, int i, int marked) {
+    if (marked) rect(x - 1, y - 1, 26, 26, RGB(255, 255, 255));
+    rect(x + 1, y + 1, 22, 22, RGB(55, 55, 55));
+    rect(x + 3, y + 3, 20, 20, RGB(255, 255, 255));
+    rect(x + 3, y + 3, 18, 18, i == picked ? RGB(232, 200, 90) : RGB(139, 139, 139));
+    icon(x + 2, y + 2, g.inv[i]);
+}
+
 static void draw(void) {
-    static const char *names[TOOLS] = { "HOE", "WATER", "SEEDS", "HAND", "ROD" };
+    static const char *names[8] = { "", "HOE", "WATER", "SEEDS", "HAND", "ROD", "FRUIT", "FISH" };
     static const char *items[5] = { "BUY 1 SEED    10", "BUY 5 SEEDS   50", "SELL FRUIT    30", "SELL FISH     20", "EXIT" };
     char s[64];
     unsigned int ink = RGB(60, 36, 24);
@@ -329,14 +369,17 @@ static void draw(void) {
     rect(0, 0, 480, 16, RGB(40, 28, 24));
     snprintf(s, sizeof s, "DAY %d  GOLD %d  SEEDS %d  EN %d", g.day, g.money, g.seeds, g.energy);
     text(4, 3, s, RGB(255, 230, 150));
-    text(432, 3, names[g.tool], RGB(255, 255, 255));
+    text(456, 3, "V3", RGB(150, 220, 255));
+    text(392, 3, names[held()], RGB(255, 255, 255));
+    rect(130, 246, 220, 26, RGB(198, 198, 198));
+    for (int k = 0; k < 9; k++) slot(132 + k * 24, 247, k, screen_id == PLAY && k == g.tool);
     if (screen_id == INVENTORY) {
-        panel("INVENTORY");
-        snprintf(s, sizeof s, "SEEDS  %d", g.seeds); text(140, 102, s, ink); disc(124, 106, 4, RGB(180, 130, 70));
-        snprintf(s, sizeof s, "FRUIT  %d", g.fruit); text(140, 122, s, ink); disc(124, 126, 4, RGB(228, 80, 36));
-        snprintf(s, sizeof s, "FISH   %d", g.fish);  text(140, 142, s, ink); rect(119, 143, 9, 6, RGB(70, 130, 200)); rect(128, 141, 3, 10, RGB(70, 130, 200));
-        snprintf(s, sizeof s, "GOLD   %d", g.money); text(140, 162, s, ink); disc(124, 166, 4, RGB(240, 190, 40));
-        text(116, 200, "O CLOSE", ink);
+        rect(124, 70, 232, 150, RGB(30, 30, 30));
+        rect(126, 72, 228, 146, RGB(198, 198, 198));
+        text(134, 78, "INVENTORY", RGB(60, 60, 60));
+        for (int k = 9; k < 36; k++) slot(132 + k % 9 * 24, 92 + (k / 9 - 1) * 24, k, k == cur);
+        for (int k = 0; k < 9; k++) slot(132 + k * 24, 170, k, k == cur);
+        text(134, 202, "X MOVE     O CLOSE", RGB(60, 60, 60));
     } else if (screen_id == STORE) {
         panel("SEED SHOP");
         for (int i = 0; i < 5; i++) {
@@ -346,7 +389,7 @@ static void draw(void) {
         rect(116, 98 + sel * 20, 6, 6, RGB(180, 60, 50));
         text(116, 200, "X BUY OR SELL   O CLOSE", ink);
     }
-    if (msgt > 0) { msgt--; rect(0, 256, 480, 16, RGB(40, 28, 24)); text(4, 259, msg, RGB(255, 255, 255)); }
+    if (msgt > 0) { msgt--; rect(0, 228, 480, 16, RGB(40, 28, 24)); text(4, 231, msg, RGB(255, 255, 255)); }
 }
 
 #ifndef PC
@@ -371,14 +414,14 @@ int main(void) {
     SceCtrlData pad;
     unsigned int old = 0;
     int buf = 0;
-    static const unsigned int btn[8] = { PSP_CTRL_CROSS, PSP_CTRL_LTRIGGER, PSP_CTRL_RTRIGGER, PSP_CTRL_TRIANGLE,
-        PSP_CTRL_CIRCLE, PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_START };
+    static const unsigned int btn[10] = { PSP_CTRL_CROSS, PSP_CTRL_LTRIGGER, PSP_CTRL_RTRIGGER, PSP_CTRL_TRIANGLE,
+        PSP_CTRL_CIRCLE, PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_START, PSP_CTRL_LEFT, PSP_CTRL_RIGHT };
     for (;;) {
         sceCtrlReadBufferPositive(&pad, 1);
         unsigned int b = pad.Buttons, down = b & ~old;
         old = b;
         int hit = 0, dx = 0, dy = 0;
-        for (int i = 0; i < 8; i++) if (down & btn[i]) hit |= 1 << i;
+        for (int i = 0; i < 10; i++) if (down & btn[i]) hit |= 1 << i;
         if ((b & PSP_CTRL_LEFT) || pad.Lx < 60) dx = -1;
         if ((b & PSP_CTRL_RIGHT) || pad.Lx > 196) dx = 1;
         if ((b & PSP_CTRL_UP) || pad.Ly < 60) dy = -1;
@@ -408,21 +451,25 @@ int main(void) {
     new_game();
     g.x = 10 * TS; g.y = 7 * TS; dirx = 0; diry = 1;
     int x, y; target(&x, &y);
-    g.tool = HOE; action(); g.tool = SEED; action();
+    g.tool = 0; action(); g.tool = 2; action();
     CHECK(g.money == 65 && g.seeds == 9);
-    for (int i = 0; i < 3; i++) { g.tool = CAN; action(); sleep_day(); }
+    for (int i = 0; i < 3; i++) { g.tool = 1; action(); sleep_day(); }
     for (int i = 0; i < 4; i++) { g.map[9][12 + i] = WET; g.crop[9][12 + i] = i + 1; }
-    g.tool = HAND; action(); CHECK(g.fruit == 1);
+    g.tool = 3; action(); CHECK(g.fruit == 1);
     screen_id = STORE; sel = 2; store_pick(); CHECK(g.money == 95 && !g.fruit);
     sel = 1; store_pick(); CHECK(g.money == 45 && g.seeds == 14);
     shot("shop.ppm");
     screen_id = PLAY;
-    g.x = 19 * TS - 1; g.y = 12 * TS - 8; dirx = 1; diry = 0; g.tool = ROD;
+    g.x = 19 * TS - 1; g.y = 12 * TS - 8; dirx = 1; diry = 0; g.tool = 4;
     update(K_USE, 0, 0); CHECK(fishing == 1);
     while (fishing == 1) update(0, 0, 0);
     shot("game.ppm");
     update(K_USE, 0, 0); CHECK(g.fish == 1 && !fishing);
-    update(K_INV, 0, 0); shot("bag.ppm"); update(K_BACK, 0, 0);
+    update(K_INV, 0, 0); CHECK(cur == 4);
+    update(K_USE, 0, 0); update(K_DOWN, 0, 0); update(K_USE, 0, 0); CHECK(g.inv[4] == NONE && g.inv[13] == ROD);
+    shot("bag.ppm");
+    update(K_USE, 0, 0); update(K_UP, 0, 0); update(K_USE, 0, 0); CHECK(g.inv[4] == ROD);
+    update(K_BACK, 0, 0);
     for (int i = 0; i < 20000; i++) { rnd = rnd * 75 + 74; update(rnd % 7 ? 0 : (rnd >> 8) & 127, (int)(rnd % 3) - 1, (int)(rnd / 3 % 3) - 1); if (i % 100 == 0) draw(); }
     save_game(); int m = g.money; g.money = -1; load_game(); CHECK(g.money == m);
     puts("OK");
