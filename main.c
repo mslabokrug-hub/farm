@@ -233,8 +233,8 @@ int main(void) {
         buf ^= 1;
         fb = (unsigned int *)(0x44000000 + buf * 0x88000);
         draw();
-        sceDisplayWaitVblankStart();
         sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
+        sceDisplayWaitVblankStart();
     }
     return 0;
 }
