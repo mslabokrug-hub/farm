@@ -8,6 +8,7 @@
 #include <pspaudio.h>
 PSP_MODULE_INFO("FARM", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
+PSP_HEAP_SIZE_KB(4096);
 #else
 #endif
 #include <stdlib.h>
@@ -17,18 +18,20 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define MW 30
 #define MH 17
 #define MAGIC 0x46415250
-enum { GRASS, SOIL, WET, WATER, HOUSE, SHOP, TREE, WALL, BED, TABLE, BENCH, XTREE, BUSH, ROCK, ORE, CAVE, FLOOR, MAT, PATH, FENCE, SPRINK, CHEST, SCARE }; /* new tiles go at the END: the farm map is saved */
-enum { NONE, HOE, CAN, SEED, HAND, ROD, FRUIT, FISH, EGG, STONE, IORE, MILK, CHEESE, AXE, BERRY, WOOD, IFENCE, ISPRINK, ICHEST, ISCARE };
+enum { GRASS, SOIL, WET, WATER, HOUSE, SHOP, TREE, WALL, BED, TABLE, BENCH, XTREE, BUSH, ROCK, ORE, CAVE, FLOOR, MAT, PATH, FENCE, SPRINK, CHEST, SCARE, SAPL, SAPL2, OAK, SIGN, LADDER }; /* new tiles go at the END: the farm map is saved */
+enum { NONE, HOE, CAN, SEED, HAND, ROD, FRUIT, FISH, EGG, STONE, IORE, MILK, CHEESE, AXE, BERRY, WOOD, IFENCE, ISPRINK, ICHEST, ISCARE, SWORD, ISAPL };
 static const int hen[3][2] = { {150, 176}, {184, 200}, {120, 208} };
 static int hen_x(int i, int t) { int a = (t / 3 + i * 70) % 160; return hen[i][0] + (a < 30 ? a : a < 80 ? 30 : a < 110 ? 110 - a : 0); }
 #define held() (g.inv[g.tool])
 enum { K_USE = 1, K_PREV = 2, K_NEXT = 4, K_INV = 8, K_BACK = 16, K_UP = 32, K_DOWN = 64, K_SAVE = 128, K_LEFT = 256, K_RIGHT = 512, K_MENU = 1024 };
-enum { PLAY, INVENTORY, STORE, MENU, SETTINGS, CRAFT, STORAGE };
+enum { PLAY, INVENTORY, STORE, MENU, SETTINGS, CRAFT, STORAGE, HOUSEUP, FRIEND };
 #define season() (g.winter ? 3 : (g.day - 1) / 7 % 3)
 static const char *sname[4] = { "SPRING", "SUMMER", "AUTUMN", "WINTER" };
 static const int cow[2][2] = { {64, 176}, {40, 204} };
-enum { FARM, HOME, TOWN, MINE, VILLAGE };
-#define OUT (g.scene == FARM || g.scene == TOWN || g.scene == VILLAGE)
+enum { FARM, HOME, TOWN, MINE, VILLAGE, FOREST, LAKE };
+static int coop; /* 0 alone, 1 host, 2 guest */
+#define SAVEFILE (coop ? "coop.sav" : "farm.sav")
+#define OUT (g.scene == FARM || g.scene == TOWN || g.scene == VILLAGE || g.scene >= FOREST)
 static const struct { const char *name, *line; int x, y, girl; } folk[3] = {
     { "DID OSYP", "IN MY DAY WE DUG BY HAND", 130, 148, 0 }, { "BABA HANNA", "THE WELL WATER IS COLD AND SWEET", 268, 150, 1 }, { "NADIA", "MY SHEEP LOVE THIS GRASS", 340, 176, 1 } };
 static int sx[3], sy[3], hurt;
@@ -39,12 +42,13 @@ typedef struct {
     int magic, day, money, seeds, energy, x, y, tool, fruit, fish;
     int scene, winter, mute;
     unsigned char inv[36]; /* slots 0..8 = hotbar */
-    int eggs, mins, rain, laid; /* added in V25: keep at the end so old saves still load */
+    int eggs, mins, rain, laid; /* added in V27: keep at the end so old saves still load */
     int stone, ore, talked, qnpc, qitem, qdone, hearts[8];
     int milk, cheese, bonus, milked, up_hoe, up_can, up_rod;
     unsigned char ctype[MH][MW];
     int wood, berries, tree_day[7], bush_day[6];
     int fence, sprink, chests, scare, house_up, store[9], store_bonus;
+    int fbonus, forest_day[60], best, sapl;
     unsigned char map[MH][MW], crop[MH][MW]; /* crop: 0 none, 1..4 growth */
 } Game;
 
@@ -56,7 +60,7 @@ static Game g;
 static unsigned char other[MH][MW], (*map)[MW];
 static unsigned int world[512 * 272];
 static int fade, sitting, quit;
-static const char *place[5] = { "FARM", "HOME", "TOWN", "MINE", "VILLAGE" };
+static const char *place[7] = { "FARM", "HOME", "TOWN", "MINE", "VILLAGE", "FOREST", "LAKE" };
 static struct { const char *name, *line[3]; int x, y, girl; unsigned int shirt, hair; } npc[8] = {
  { "MAX",   { "HI NEIGHBOUR", "I LOVE FISHING IN YOUR POND", "PRESS X AGAIN WHEN THE BITE COMES" }, 144, 150, 0, RGB(50,150,80), RGB(90,56,30) },
  { "IVAN",  { "GOOD TO SEE YOU", "THE SHOP HAS FRESH SEEDS", "WATER THEM AND THEN GO TO SLEEP" }, 368, 146, 0, RGB(200,120,40), RGB(30,30,30) },
@@ -137,22 +141,49 @@ static void plant(unsigned char (*m)[MW], int village) {
     }
 }
 
+static int level = 1, fkind, wx_[3], wy_[3], whp[3], bite_cd, mhp[3];
+static const struct { const char *name; int price, speed, drain; } fishes[5] = {
+    { "PERCH", 20, 5, 1 }, { "CARP", 35, 6, 1 }, { "PIKE", 70, 8, 1 }, { "CATFISH", 120, 10, 2 }, { "GOLDEN FISH", 300, 13, 2 } };
+static int ftree(int i, int *x, int *y) { /* 60 forest tree spots */
+    *x = 8 + (i % 10) * 2 + (i / 10 & 1); *y = 2 + (i / 10) * 2 + (i / 10 > 2);
+    return !(*y >= 6 && *y <= 9) && *y < MH - 2;
+}
+
 static void enter(int sc, int px, int py) {
     g.scene = sc; g.x = px; g.y = py; fade = 45; sitting = fishing = fly = 0;
     map = sc == FARM ? g.map : other;
-    if (sc == MINE) {
+    if (sc == FOREST) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
-            int h = (x * 37 + y * 91 + x * y * 7 + g.day * 13) % 29;
-            other[y][x] = (x < 6 || x > 23 || y < 3 || y > 13) ? WALL : h < 5 && y < 11 ? ROCK : h == 7 && y < 11 ? ORE : FLOOR;
+            other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : GRASS;
+            if ((y == 7 || y == 8) && x > 3) other[y][x] = PATH;
+        }
+        for (int i = 0; i < 60; i++) { int x, y; if (ftree(i, &x, &y) && (!g.forest_day[i] || g.day - g.forest_day[i] >= 2)) other[y][x] = TREE; }
+        for (int y = 2; y < 5; y++) for (int x = 2; x < 6; x++) other[y][x] = CAVE;
+        for (int i = 0; i < 3; i++) { wx_[i] = (8 + i * 8) * TS; wy_[i] = (i == 1 ? 11 : 6) * TS; whp[i] = 2; }
+    } else if (sc == LAKE) {
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+            int dx = x - 17, dy = y - 9;
+            other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : dx * dx * 36 + dy * dy * 121 < 121 * 34 ? WATER : GRASS;
+            if ((y == 7 || y == 8) && x < 6) other[y][x] = PATH;
+        }
+        for (int x = 6; x < 13; x++) other[8][x] = FLOOR; /* pier */
+    } else if (sc == MINE) {
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+            int h = (x * 37 + y * 91 + x * y * 7 + g.day * 13 + level * 17) % 29;
+            other[y][x] = (x < 6 || x > 23 || y < 3 || y > 13) ? WALL : h < 5 && y < 11 ? ROCK : h >= 7 && h < 8 + level / 3 && y < 11 ? ORE : FLOOR;
         }
         other[13][14] = other[13][15] = MAT;
-        for (int i = 0; i < 3; i++) { sx[i] = (9 + i * 6) * TS; sy[i] = (5 + i % 2 * 3) * TS; }
+        for (int i = 0; i < 3; i++) { sx[i] = (9 + i * 6) * TS; sy[i] = (5 + i % 2 * 3) * TS; mhp[i] = 1 + level / 4; }
+        other[3][8 + level * 7 % 14] = LADDER;
+        other[4][8 + level * 7 % 14] = FLOOR;
     } else if (sc == HOME) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++)
-            other[y][x] = (x < (g.house_up ? 6 : 9) || x > (g.house_up ? 23 : 20) || y < 4 || y > 12) ? WALL : FLOOR;
+            other[y][x] = (x < 9 - g.house_up * 3 || x > 20 + g.house_up * 3 || y < 4 || y > 12) ? WALL : FLOOR;
         other[5][10] = other[6][10] = BED;
         other[8][16] = other[8][17] = TABLE;
         other[12][14] = other[12][15] = MAT;
+        other[5][19] = CHEST;
+        if (g.house_up > 1) for (int y = 5; y < 11; y++) other[y][5] = WALL, other[y][5] = y == 8 ? FLOOR : WALL;
     } else if (sc == VILLAGE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : GRASS;
@@ -169,6 +200,7 @@ static void enter(int sc, int px, int py) {
         for (int y = 1; y < 5; y++) {
             for (int x = 5; x < 9; x++) other[y][x] = SHOP;
             for (int x = 21; x < 25; x++) other[y][x] = HOUSE;
+            for (int x = 10; x < 14; x++) other[y][x] = other[y][x + 6] = HOUSE;
         }
         other[11][11] = other[11][12] = other[11][17] = other[11][18] = BENCH;
         other[8][14] = other[8][15] = other[9][14] = other[9][15] = XTREE;
@@ -178,13 +210,14 @@ static void enter(int sc, int px, int py) {
 static void new_game(void) {
     memset(&g, 0, sizeof g);
     g.magic = MAGIC; g.mins = 360; g.day = 1; g.money = 50; g.seeds = 10; g.energy = 100;
-    g.qnpc = 0; g.qitem = FISH; map = g.map; show_item(AXE); g.scene = FARM; g.x = 4 * TS; g.y = 5 * TS;
+    g.qnpc = 0; g.qitem = FISH; map = g.map; show_item(AXE); show_item(SWORD); g.scene = FARM; g.x = 4 * TS; g.y = 5 * TS;
     for (int i = 0; i < 7; i++) g.inv[i] = i + 1;
     for (int y = 0; y < MH; y++)
         for (int x = 0; x < MW; x++)
             if (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) g.map[y][x] = TREE;
     for (int y = 1; y < 5; y++) for (int x = 2; x < 6; x++) g.map[y][x] = HOUSE;
-    for (int y = 1; y < 4; y++) for (int x = 23; x < 27; x++) g.map[y][x] = CAVE;
+    g.map[7][0] = g.map[8][0] = PATH;
+    g.map[4][7] = SIGN;
     static const int pond[6][2] = { {22,25}, {20,27}, {19,26}, {20,28}, {21,27}, {23,25} };
     for (int y = 0; y < 6; y++) for (int x = pond[y][0]; x <= pond[y][1]; x++) g.map[y + 8][x] = WATER;
     plant(g.map, 0);
@@ -192,7 +225,7 @@ static void new_game(void) {
 }
 
 static void save_game(void) {
-    FILE *f = fopen("farm.sav", "wb");
+    FILE *f = fopen(SAVEFILE, "wb");
     if (!f) { say("SAVE ERROR"); return; }
     int ok = fwrite(&g, sizeof g, 1, f) == 1;
     if (fclose(f) != 0) ok = 0;
@@ -203,7 +236,7 @@ static void load_game(void) {
     static unsigned char fresh[MH][MW];
     memcpy(fresh, g.map, sizeof fresh);
     Game t;
-    FILE *f = fopen("farm.sav", "rb");
+    FILE *f = fopen(SAVEFILE, "rb");
     if (!f) return;
     t = g;
     if (fread(&t, 1, sizeof t, f) >= (size_t)((char *)&g.eggs - (char *)&g) && t.magic == MAGIC) g = t;
@@ -211,8 +244,8 @@ static void load_game(void) {
     for (int y = 0; y < MH; y++)
         for (int x = 0; x < MW; x++) {
             int a = fresh[y][x], b = g.map[y][x];
-            if (a == HOUSE || a == CAVE || a == WATER || a == PATH || (a == TREE && (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2))) g.map[y][x] = a;
-            else if (!(b <= WET || b >= FENCE)) g.map[y][x] = GRASS;
+            if (a == HOUSE || a == CAVE || a == WATER || a == PATH || a == SIGN || (a == TREE && (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2))) g.map[y][x] = a;
+            else if (b == SIGN || !(b <= WET || b >= FENCE)) g.map[y][x] = GRASS;
         }
 }
 
@@ -233,6 +266,7 @@ static void sleep_day(void) {
     for (int y = 1; y < MH - 1; y++) for (int x = 1; x < MW - 1; x++)
         if (g.map[y][x] == SPRINK)
             for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) if (g.map[y + j][x + i] == SOIL) g.map[y + j][x + i] = WET;
+    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (g.map[y][x] == SAPL2) g.map[y][x] = OAK; else if (g.map[y][x] == SAPL) g.map[y][x] = SAPL2;
     g.talked = 0; g.qdone = 0; g.qnpc = (rnd >> 8) % 8; g.qitem = (int[]){ FRUIT, FISH, EGG, IORE }[(rnd >> 4) % 4];
     char b[48];
     snprintf(b, sizeof b, "%s %s  %s WANTS %s", sname[season()], g.rain ? "RAIN" : "DAY", npc[g.qnpc].name, iname(g.qitem)); say(b);
@@ -284,6 +318,23 @@ static void action(void) {
                 snprintf(b, sizeof b, "%s  %s", folk[i].name, folk[i].line); say(b); beep(520, 12); return;
             }
     unsigned char *t = &map[y][x];
+    if (g.scene == FOREST && g.mins >= 1140 && (held() == SWORD || held() == AXE)) {
+        for (int i = 0; i < 3; i++)
+            if (whp[i] > 0 && abs(wx_[i] - g.x) < 30 && abs(wy_[i] - g.y) < 30) {
+                swing = 20; beep(220, 10); whp[i] -= held() == SWORD ? 2 : 1;
+                if (whp[i] <= 0) { g.money += 30; say("WOLF DOWN  PLUS 30"); }
+                return;
+            }
+    }
+    if (held() == SWORD) { swing = 20; beep(600, 4); if (g.scene != MINE && *t != CAVE) return; }
+    if (g.scene == FARM && *t == SIGN) { screen_id = HOUSEUP; sel = 0; return; }
+    if (g.scene == HOME && *t == CHEST) { screen_id = STORAGE; sel = 0; return; }
+    if (g.scene == FARM && held() == AXE && (*t == SOIL || *t == WET)) { *t = GRASS; g.crop[y][x] = 0; swing = 20; beep(150, 8); say("BED REMOVED"); return; }
+    if (g.scene == FARM && held() == ISAPL) { if (g.sapl && *t == GRASS) { g.sapl--; *t = SAPL; beep(260, 8); say("TREE PLANTED  2 DAYS"); } return; }
+    if (g.scene == FARM && *t >= SAPL) {
+        if (*t == OAK && held() == AXE) { *t = GRASS; g.wood += 8; show_item(WOOD); swing = 20; beep(90, 20); say("TIMBER  PLUS 8 WOOD"); }
+        return;
+    }
     if (g.scene == FARM && *t >= FENCE) {
         if (held() == AXE) {
             int it = IFENCE + (*t - FENCE);
@@ -312,6 +363,7 @@ static void action(void) {
         if (++hits < 3) { say("CHOP"); return; }
         for (int i = 0; i < 7; i++)
             if (tpos[i][0] == x && tpos[i][1] == y && (i >= 4) == (g.scene == VILLAGE)) g.tree_day[i] = g.day;
+        for (int i = 0; i < 60; i++) { int fx, fy; if (g.scene == FOREST && ftree(i, &fx, &fy) && fx == x && fy == y) g.forest_day[i] = g.day; }
         *t = GRASS; hits = 0; hit_tree = -1; g.wood += 5; show_item(WOOD); beep(90, 25); say("TIMBER  PLUS 5 WOOD");
         return;
     }
@@ -321,24 +373,26 @@ static void action(void) {
     }
     if (*t == TABLE) { screen_id = CRAFT; sel = 0; return; }
     if (*t == HOUSE && g.scene == FARM) { beep(300, 10); enter(HOME, 14 * TS + 8, 10 * TS); return; }
-    if (*t == CAVE) { beep(200, 14); enter(MINE, 14 * TS + 8, 11 * TS); return; }
+    if (*t == CAVE) { beep(200, 14); level = g.best / 5 * 5 + 1; enter(MINE, 14 * TS + 8, 11 * TS); return; }
+    if (*t == LADDER && g.scene == MINE) { level++; if (level - 1 > g.best) { g.best = level - 1; if (g.best % 5 == 0) g.money += g.best * 20; } beep(350, 15); enter(MINE, 14 * TS + 8, 11 * TS); return; }
     if (g.scene == MINE) {
-        if (held() != HOE) { say("USE THE PICK  SLOT WITH HOE"); return; }
+        if (held() != HOE && held() != SWORD) { say("USE HOE OR SWORD"); return; }
         swing = 20;
         for (int i = 0; i < 3; i++)
-            if (sx[i] && abs(sx[i] - g.x) < 28 && abs(sy[i] - g.y) < 28) { sx[i] = 0; g.money += 20; beep(260, 12); say("SLIME DOWN  PLUS 20"); return; }
+            if (sx[i] && abs(sx[i] - g.x) < 28 && abs(sy[i] - g.y) < 28) { beep(260, 12); mhp[i] -= held() == SWORD ? 2 : 1; if (mhp[i] <= 0) { sx[i] = 0; g.money += 20; say("SLIME DOWN  PLUS 20"); } return; }
         if (*t == ROCK || *t == ORE) {
             if (*t == ORE) { g.ore++; show_item(IORE); say("GOT ORE"); } else { g.stone++; show_item(STONE); say("GOT STONE"); }
             *t = FLOOR; g.energy -= 2; beep(140, 8);
         }
         return;
     }
+    if (*t == BED && coop == 2) { say("ONLY THE HOST CAN SLEEP"); return; }
     if (*t == BED) { sleep_day(); fade = 60; beep(392, 30); return; }
     if (*t == BENCH) { sitting = 1; g.x = x * TS; g.y = y * TS - 6; dirx = 0; diry = 1; say("RESTING"); return; }
     if (*t == SHOP) { screen_id = STORE; sel = 0; return; }
     if (held() == FISH && g.fish) {
         if (g.energy >= 100) { say("NOT HUNGRY"); return; }
-        g.fish--; g.energy = g.energy > 75 ? 100 : g.energy + 25;
+        g.fbonus -= g.fbonus / g.fish; g.fish--; g.energy = g.energy > 75 ? 100 : g.energy + 25;
         say("ATE A FISH  PLUS 25 ENERGY"); beep(440, 15); swing = 20; return;
     }
     if (g.scene != FARM) return;
@@ -348,6 +402,7 @@ static void action(void) {
         return;
     }
     if (held() == NONE || held() == AXE || held() >= FRUIT) return;
+
     if (g.energy < 2) { say("TOO TIRED  GO SLEEP"); return; }
     if (held() == HOE && *t == GRASS) *t = SOIL;
     else if (held() == CAN && *t == SOIL) *t = WET;
@@ -381,7 +436,7 @@ static void craft_pick(void) {
     else if (sel == 6 && g.wood >= 20) { g.wood -= 20; g.chests++; show_item(ICHEST); r = "CHEST MADE"; }
     else if (sel == 7 && g.wood >= 5 && g.ore >= 2) { g.wood -= 5; g.ore -= 2; g.sprink++; show_item(ISPRINK); r = "SPRINKLER MADE"; }
     else if (sel == 8 && g.wood >= 10) { g.wood -= 10; g.scare++; show_item(ISCARE); r = "SCARECROW MADE"; }
-    else if (sel == 9 && !g.house_up && g.wood >= 60 && g.stone >= 20 && g.money >= 500) { g.wood -= 60; g.stone -= 20; g.money -= 500; g.house_up = 1; r = "HOUSE UPGRADED"; enter(HOME, 14 * TS + 8, 10 * TS); screen_id = PLAY; }
+    else if (sel == 9 && !g.house_up && g.wood >= 60 && g.stone >= 20 && g.house_up == 0 && g.money >= 500) { g.wood -= 60; g.stone -= 20; g.money -= 500; g.house_up = 1; r = "HOUSE UPGRADED"; enter(HOME, 14 * TS + 8, 10 * TS); screen_id = PLAY; }
     else if (sel == 10) { screen_id = PLAY; return; }
     say(r); beep(700, 10);
 }
@@ -395,12 +450,14 @@ static void store_pick(void) {
         if (g.fruit) { g.money += 30 * g.fruit + g.bonus; g.fruit = g.bonus = 0; say("FRUIT SOLD"); }
         else say("NO FRUIT");
     } else if (sel == 3) {
-        if (g.fish) { g.money += 20 * g.fish; g.fish = 0; say("FISH SOLD"); }
+        if (g.fish) { g.money += 20 * g.fish + g.fbonus; g.fish = g.fbonus = 0; say("FISH SOLD"); }
         else say("NO FISH");
     } else if (sel == 4) {
         int sum = 15 * g.eggs + 2 * g.stone + 25 * g.ore + 40 * g.milk + 100 * g.cheese + 5 * g.wood + 8 * g.berries;
         if (sum) { g.money += sum; g.eggs = g.stone = g.ore = g.milk = g.cheese = g.wood = g.berries = 0; say("SOLD"); }
         else say("NOTHING TO SELL");
+    } else if (sel == 5) {
+        if (g.money >= 60) { g.money -= 60; g.sapl++; show_item(ISAPL); say("TREE BOUGHT"); } else say("NO MONEY");
     } else screen_id = PLAY;
 }
 
@@ -419,24 +476,45 @@ static void move(int dx, int dy) {
     if (!solid(g.x + 3, ny + 10) && !solid(g.x + 12, ny + 10) && !solid(g.x + 3, ny + 15) && !solid(g.x + 12, ny + 15)) g.y = ny;
 }
 
+#include "net.h"
+
+static void begin(int role) {
+    if (role == coop) return;
+    save_game();
+    if (coop) net_stop();
+    coop = 0;
+    if (role && !net_start()) role = 0;
+    int w = g.winter, m = g.mute;
+    coop = role;
+    new_game(); g.winter = w; g.mute = m;
+    load_game();
+    show_item(AXE); show_item(SWORD);
+    enter(g.scene, g.x, g.y); shadow_copy(); mate_age = 9999;
+    say(role == 1 ? "HOSTING  WAIT FOR YOUR FRIEND" : role == 2 ? "LOOKING FOR THE HOST" : "PLAYING ALONE");
+}
+
 static void update(int hit, int dx, int dy) {
     tick++;
     if (swing) swing--;
     moving = 0;
     if (fade) { fade--; return; }
-    if (screen_id == MENU || screen_id == SETTINGS) {
-        int n = screen_id == MENU ? 4 : 3;
+    if (screen_id == MENU || screen_id == SETTINGS || screen_id == FRIEND) {
+        int n = screen_id == MENU ? 5 : screen_id == FRIEND ? 4 : 3;
         if (hit & K_UP) { sel = (sel + n - 1) % n; beep(600, 4); }
         if (hit & K_DOWN) { sel = (sel + 1) % n; beep(600, 4); }
-        if (screen_id == SETTINGS) {
+        if (screen_id == FRIEND) {
+            if ((hit & K_BACK) || ((hit & K_USE) && sel == 3)) { screen_id = MENU; sel = 3; }
+            else if (hit & K_USE) { begin(sel == 0 ? 1 : sel == 1 ? 2 : 0); screen_id = PLAY; fade = 30; }
+        } else if (screen_id == SETTINGS) {
             if ((hit & K_USE) && sel == 0) g.winter ^= 1;
             if ((hit & K_USE) && sel == 1) g.mute ^= 1;
             if (((hit & K_USE) && sel == 2) || (hit & K_BACK)) { screen_id = MENU; sel = 2; }
         } else if (hit & K_USE) {
             if (sel == 0) { screen_id = PLAY; fade = 30; }
-            if (sel == 1) { int w = g.winter, m = g.mute; new_game(); g.winter = w; g.mute = m; screen_id = PLAY; fade = 30; }
+            if (sel == 1) { if (coop) begin(0); int w = g.winter, m = g.mute; new_game(); g.winter = w; g.mute = m; screen_id = PLAY; fade = 30; }
             if (sel == 2) { screen_id = SETTINGS; sel = 0; }
-            if (sel == 3) quit = 1;
+            if (sel == 3) { screen_id = FRIEND; sel = 0; }
+            if (sel == 4) { save_game(); quit = 1; }
         }
         snd_mute = g.mute;
         return;
@@ -452,6 +530,15 @@ static void update(int hit, int dx, int dy) {
             else { shown = 0; if (++page == 3) talk = -1; }
         }
         if (hit & K_BACK) talk = -1;
+        return;
+    }
+    if (screen_id == HOUSEUP) {
+        if (hit & K_USE) {
+            int w = g.house_up ? 150 : 60, m = g.house_up ? 1000 : 500;
+            if (g.house_up < 2 && g.wood >= w && g.money >= m) { g.wood -= w; g.money -= m; g.house_up++; say("HOUSE UPGRADED"); beep(880, 30); screen_id = PLAY; }
+            else say(g.house_up < 2 ? "NOT ENOUGH" : "HOUSE IS FINISHED");
+        }
+        if (hit & K_BACK) screen_id = PLAY;
         return;
     }
     if (screen_id == STORAGE) {
@@ -477,8 +564,8 @@ static void update(int hit, int dx, int dy) {
         return;
     }
     if (screen_id == STORE) {
-        if (hit & K_UP) sel = (sel + 5) % 6;
-        if (hit & K_DOWN) sel = (sel + 1) % 6;
+        if (hit & K_UP) sel = (sel + 6) % 7;
+        if (hit & K_DOWN) sel = (sel + 1) % 7;
         if (hit & K_USE) store_pick();
         if (hit & K_BACK) screen_id = PLAY;
         return;
@@ -496,7 +583,7 @@ static void update(int hit, int dx, int dy) {
         return;
     }
     if (fly) {
-        if (--fly == 0) { g.fish++; say("YOU CAUGHT A FISH"); beep(784, 20); }
+        if (--fly == 0) { char b[48]; g.fish++; g.fbonus += fishes[fkind].price - 20; show_item(FISH); snprintf(b, sizeof b, "%s  WORTH %d", fishes[fkind].name, fishes[fkind].price); say(b); beep(784, 20); }
         return;
     }
     if (fishing == 3) {
@@ -509,9 +596,9 @@ static void update(int hit, int dx, int dy) {
             rnd = rnd * 1103515245u + 12345u;
             fgoal = (rnd >> 16) % 960 + 20; fish_t = 30 + (rnd >> 8) % 45;
         }
-        fpos += fgoal > fpos + 5 ? 6 : fgoal < fpos - 5 ? -6 : 0;
+        { int v = fishes[fkind].speed; fpos += fgoal > fpos + v ? v : fgoal < fpos - v ? -v : 0; }
         if (fpos >= bar && fpos <= bar + BAR) { prog++; if (tick % 8 == 0) beep(330 + prog * 2, 1); }
-        else prog--;
+        else prog -= fishes[fkind].drain;
         if (prog >= 240) { fishing = 0; fly = 45; beep(523, 12); }
         else if (prog <= 0 || (hit & K_BACK)) { fishing = 0; say("IT GOT AWAY"); beep(150, 20); }
         return;
@@ -519,7 +606,7 @@ static void update(int hit, int dx, int dy) {
     if (fishing) {
         fish_t--;
         if (hit & K_USE) {
-            if (fishing == 2) { fishing = 3; bar = 100; vel = 0; fpos = fgoal = 250; prog = 70; fish_t = 30; msgt = 0; beep(660, 8); }
+            if (fishing == 2) { int r = (rnd >> 12) % 100; fkind = g.scene == LAKE ? (r < 30 ? 0 : r < 55 ? 1 : r < 77 ? 2 : r < 93 ? 3 : 4) : r < 70 ? 0 : 1; fishing = 3; bar = 100; vel = 0; fpos = fgoal = 250; prog = 70; fish_t = 30; msgt = 0; beep(660, 8); }
             else { fishing = 0; say("TOO EARLY"); }
         } else if (hit & K_BACK) fishing = 0;
         else if (fish_t <= 0) {
@@ -532,7 +619,23 @@ static void update(int hit, int dx, int dy) {
         if (dx || dy) { sitting = 0; g.y += 18; }
         else { if (tick % 20 == 0 && g.energy < 100) g.energy++; return; }
     }
-    if (tick % 40 == 0 && ++g.mins >= 1560) { sleep_day(); fade = 60; }
+    if (coop != 2 && tick % 40 == 0 && ++g.mins >= 1560) { sleep_day(); fade = 60; }
+    if (g.scene == FARM && g.x < 4) { enter(FOREST, 28 * TS - 12, g.y); return; }
+    if (g.scene == FOREST && g.x > 29 * TS - 14) { enter(FARM, TS + 4, g.y); return; }
+    if (g.scene == VILLAGE && g.x > 29 * TS - 14) { enter(LAKE, TS + 4, g.y); return; }
+    if (g.scene == LAKE && g.x < 4) { enter(VILLAGE, 28 * TS - 12, g.y); return; }
+    if (g.scene == FOREST && g.mins >= 1140) {
+        if (bite_cd) bite_cd--;
+        for (int i = 0; i < 3; i++) {
+            if (whp[i] <= 0) continue;
+            if (tick % 2 == 0 && abs(wx_[i] - g.x) < 150) {
+                if (!solid(wx_[i] + (g.x > wx_[i] ? 9 : 7), wy_[i] + 12)) wx_[i] += g.x > wx_[i] ? 1 : -1;
+                if (!solid(wx_[i] + 8, wy_[i] + 12 + (g.y > wy_[i] ? 1 : -1))) wy_[i] += g.y > wy_[i] ? 1 : -1;
+            }
+            if (!bite_cd && abs(wx_[i] - g.x) < 11 && abs(wy_[i] - g.y) < 11) { g.energy -= 12; bite_cd = 70; say("A WOLF BIT YOU"); beep(100, 20); }
+        }
+        if (g.energy <= 0) { sleep_day(); g.energy = 50; enter(HOME, 14 * TS + 8, 8 * TS); return; }
+    }
     if (g.scene == MINE) {
         if (hurt) hurt--;
         for (int i = 0; i < 3; i++) {
@@ -545,7 +648,7 @@ static void update(int hit, int dx, int dy) {
             if (!hurt && abs(sx[i] - g.x) < 10 && abs(sy[i] - g.y) < 10) { g.energy -= 10; hurt = 60; say("A SLIME HIT YOU"); beep(110, 20); }
         }
         if (g.energy <= 0) { sleep_day(); g.energy = 50; enter(HOME, 14 * TS + 8, 8 * TS); return; }
-        if (g.y > 12 * TS - 6 && g.x > 13 * TS && g.x < 16 * TS) { enter(FARM, 25 * TS - 8, 4 * TS); return; }
+        if (g.y > 12 * TS - 6 && g.x > 13 * TS && g.x < 16 * TS) { enter(FOREST, 4 * TS - 8, 5 * TS); return; }
     }
     moving = dx || dy;
     move(dx, dy);
@@ -594,6 +697,10 @@ static void draw_tile(int x, int y) {
         if (t == MAT) rect(px, py + 3, TS, 11, RGB(170, 60, 60));
         return;
     }
+    if (t == SIGN) { rect(px + 7, py + 7, 3, 9, RGB(96,60,36)); rect(px, py, 16, 10, RGB(96,60,36)); rect(px + 1, py + 1, 14, 8, RGB(232,190,120)); rect(px + 7, py + 2, 2, 6, RGB(40,130,60)); rect(px + 5, py + 4, 6, 2, RGB(40,130,60)); }
+    if (t == SAPL || t == SAPL2) { int hh = t == SAPL ? 5 : 9; rect(px + 7, py + 15 - hh, 2, hh, RGB(110,72,42)); disc(px + 8, py + 14 - hh, hh / 2, RGB(52,134,60)); }
+    if (t == LADDER) { rect(px + 1, py + 1, 14, 14, RGB(18,12,20)); rect(px + 3, py + 2, 2, 13, RGB(180,124,70)); rect(px + 11, py + 2, 2, 13, RGB(180,124,70)); for (int k = 4; k < 15; k += 3) rect(px + 3, py + k, 10, 1, RGB(200,148,90)); }
+    if (t == FLOOR && g.scene == LAKE) { rect(px, py, 16, 16, RGB(150,100,60)); rect(px, py, 16, 2, RGB(196,140,86)); rect(px + 7, py, 1, 16, RGB(96,60,36)); }
     if (t == FENCE) { shade(px + 8, py + 14, 8, 3); rect(px, py + 5, 16, 3, RGB(168,112,66)); rect(px, py + 10, 16, 3, RGB(168,112,66)); rect(px + 2, py + 1, 4, 15, RGB(96,60,36)); rect(px + 3, py + 2, 2, 13, RGB(196,140,86)); rect(px + 11, py + 1, 4, 15, RGB(96,60,36)); rect(px + 12, py + 2, 2, 13, RGB(196,140,86)); }
     if (t == CHEST) { shade(px + 8, py + 14, 8, 3); rect(px + 1, py + 3, 14, 13, RGB(80,46,28)); rect(px + 2, py + 4, 12, 4, RGB(196,130,68)); rect(px + 2, py + 9, 12, 6, RGB(164,104,54)); rect(px + 7, py + 7, 3, 4, RGB(250,208,70)); }
     if (t == SPRINK) { shade(px + 8, py + 13, 6, 3); disc(px + 8, py + 10, 5, RGB(90,96,116)); disc(px + 8, py + 9, 4, RGB(190,198,216)); rect(px + 7, py + 3, 3, 6, RGB(90,96,116)); rect(px + 4, py + 3, 9, 2, RGB(236,178,36)); if (g.mins < 480) for (int k = 0; k < 6; k++) rect(px + 8 + (k - 3) * (2 + tick / 4 % 3), py + 2 + (tick + k * 3) % 8, 2, 2, RGB(150,214,255)); }
@@ -813,7 +920,7 @@ static void player(void) {
     if (swing) {
         int tx, ty; target(&tx, &ty);
         int cx = tx * TS + 8, cy = ty * TS + 8, hx = g.x + 8 + dirx * 5, hy = g.y + 7;
-        if (held() == HOE || held() == ROD || held() == AXE) {
+        if (held() == HOE || held() == ROD || held() == AXE || held() == SWORD) {
             int f = swing > 13 ? 0 : swing > 9 ? 1 : 2, way = dirx < 0 ? -1 : 1;
             int ex = hx + way * (f == 0 ? -7 : f == 1 ? 6 : 11), ey = hy + (f == 0 ? -13 : f == 1 ? -12 : 7);
             for (int i = 0; i <= 14; i++) rect(hx + (ex - hx) * i / 14, hy + (ey - hy) * i / 14, 2, 2, RGB(140, 90, 50));
@@ -876,7 +983,7 @@ static void scene(void) {
     }
     for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) draw_tile(x, y);
     if (OUT) for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == TREE) shade(x * TS + 11, y * TS + 14, 10, 4);
-    if (OUT) for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == TREE) tree(x * TS + (swing && hit_tree == y * MW + x ? (swing & 2) - 1 : 0), y * TS, x + y);
+    if (OUT) for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == TREE || (g.scene == FARM && map[y][x] == OAK)) tree(x * TS + (swing && hit_tree == y * MW + x ? (swing & 2) - 1 : 0), y * TS, x + y);
     if (g.scene == FARM || g.scene == VILLAGE) {
         int v = g.scene == VILLAGE;
         for (int i = v ? 4 : 0; i < (v ? 7 : 4); i++)
@@ -914,6 +1021,8 @@ static void scene(void) {
             int wx = 312 + i * 41 % 140, wy = 136 + i * 29 % 88;
             if (map[wy / TS][wx / TS] == WATER && (tick / 6 + i * 5) % 24 < 6) { rect(wx - 2, wy, 5, 1, RGB(255, 255, 255)); rect(wx, wy - 2, 1, 5, RGB(255, 255, 255)); }
         }
+        for (int x = 16; x <= 112; x += 16) { rect(x, 162, 3, 12, RGB(130,84,48)); rect(x, 226, 3, 12, RGB(130,84,48)); }
+        rect(16, 165, 99, 2, RGB(186,130,80)); rect(16, 230, 99, 2, RGB(186,130,80)); rect(16, 165, 3, 66, RGB(130,84,48));
         for (int i = 0; i < 2; i++) {
             int x = cow[i][0], y = cow[i][1], chew = (tick / 16 + i * 2) % 6 < 2;
             shade(x + 12, y + 16, 15, 3);
@@ -969,9 +1078,33 @@ static void scene(void) {
             for (int i = 0; i < 2; i++) { int px = 104 + i * 250; rect(px, 168, 16, 14, RGB(170,90,60)); disc(px + 8, 162, 10, RGB(48,130,60)); disc(px + 4, 158, 4, RGB(100,180,80)); }
             rect(330, 70, 40, 24, RGB(120,60,110)); rect(334, 74, 32, 12, RGB(170,100,160));
         }
+        for (int i = 0; i < 3; i++) { int px = 160 + i * 68; rect(px, 34, 22, 18, RGB(150,100,50)); rect(px + 3, 37, 16, 12, i == 1 ? RGB(250,200,120) : RGB(120,190,220)); rect(px + 3, 45, 16, 4, RGB(80,150,70)); }
+        disc(256, 30, 9, RGB(90,56,34)); disc(256, 30, 7, RGB(246,238,216)); rect(256, 25, 1, 6, RGB(20,20,20)); rect(256, 30, 5, 1, RGB(20,20,20));
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) rect(204 + i * 8, 146 + j * 5, 4, 3, RGB(230,200,120));
+        glow(224, 156, 40);
+        if (g.house_up > 1) { rect(34, 70, 44, 26, RGB(180,184,196)); disc(46, 80, 5, RGB(40,40,48)); disc(64, 80, 5, RGB(40,40,48)); rect(34, 98, 44, 18, RGB(150,100,56)); disc(56, 104, 5, RGB(228,80,36)); }
         rect(190, 20, 30, 26, RGB(90, 56, 34)); rect(193, 23, 24, 20, g.winter ? RGB(200, 220, 245) : RGB(140, 210, 240));
         glow(308, 62, 46); glow(204, 40, 30);
         rect(196, 140, 48, 30, RGB(80, 120, 170)); rect(200, 144, 40, 22, RGB(120, 165, 205));
+    } else if (g.scene == LAKE) {
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == WATER) disc(x * TS + 8, y * TS + 8, 13, g.winter ? RGB(150,200,236) : y > 5 && y < 12 && x > 13 && x < 23 ? RGB(34,92,176) : RGB(52,126,208));
+        for (int x = 6 * TS; x < 13 * TS; x += TS) { rect(x, 8 * TS, 16, 16, RGB(150,100,60)); rect(x, 8 * TS, 16, 2, RGB(196,140,86)); rect(x, 9 * TS - 2, 16, 2, RGB(96,60,36)); rect(x + 7, 8 * TS, 1, 16, RGB(96,60,36)); }
+        for (int i = 0; i < 10; i++) { /* fish shadows, each species its own size */
+            int k = i % 5, a = (tick * (k + 2) / 4 + i * 97) % 240, way = a < 120 ? 1 : -1, fx = 215 + (a < 120 ? a : 240 - a), fy = 82 + i * 13;
+            if (map[fy / TS][fx / TS] != WATER) continue;
+            static const unsigned int col[5] = { RGB(20,70,130), RGB(70,60,90), RGB(30,80,70), RGB(20,30,60), RGB(250,200,60) };
+            disc(fx, fy, 2 + k / 2, col[k]); rect(fx - way * (4 + k), fy - 2, 3, 5, col[k]);
+        }
+        for (int i = 0; i < 16; i++) { int wx = 130 + i * 53 % 270, wy = 70 + i * 31 % 140; if ((tick / 8 + i) % 5 == 0 && map[wy / TS][wx / TS] == WATER) rect(wx, wy, 8, 1, RGB(200,230,255)); }
+    } else if (g.scene == FOREST) {
+        shade(68, 80, 36, 5); disc(64, 52, 28, RGB(78,70,80)); disc(46, 62, 16, RGB(104,96,104)); disc(82, 62, 16, RGB(104,96,104)); disc(62, 42, 16, RGB(128,120,128)); rect(52, 54, 24, 26, RGB(24,18,26)); disc(64, 55, 11, RGB(24,18,26)); rect(48, 48, 32, 4, RGB(160,108,60));
+        if (g.mins >= 1140) for (int i = 0; i < 3; i++) if (whp[i] > 0) {
+            int x = wx_[i], y = wy_[i], w = g.x > x ? 1 : -1, st = (tick / 6 + i) & 1;
+            shade(x + 8, y + 14, 11, 3);
+            for (int k = 0; k < 4; k++) rect(x + 1 + k * 4, y + 10, 2, 5 - ((k + st) & 1), RGB(50,50,62));
+            disc(x + 5, y + 8, 5, RGB(96,96,112)); disc(x + 10, y + 8, 5, RGB(96,96,112)); disc(x + 8 + w * 8, y + 5, 4, RGB(116,116,132));
+            rect(x + 8 + w * 7 - 1, y - 1, 2, 3, RGB(96,96,112)); rect(x + 8 + w * 10, y + 4, 2, 2, RGB(255,60,50)); rect(x + 8 - w * 11, y + 4, 4, 3, RGB(96,96,112));
+        }
     } else if (g.scene == VILLAGE) {
         building(3 * TS, 2); building(11 * TS, 2); building(21 * TS, 2);
         shade(242, 192, 22, 6); disc(240, 180, 16, RGB(120,116,126)); disc(240, 178, 12, RGB(40,80,140));
@@ -991,6 +1124,7 @@ static void scene(void) {
     } else {
         building(5 * TS, 1);
         building(21 * TS, 0);
+        building(10 * TS, 2); building(16 * TS, 3);
         bush(70, 78, 1); bush(154, 78, 0); bush(324, 78, 3); bush(410, 78, 2);
         if (g.winter) {
             rect(236, 146, 8, 12, RGB(110, 72, 42));
@@ -1021,6 +1155,10 @@ static void scene(void) {
         rect(bx - w, by, w, 3, RGB(255, 170, 60)); rect(bx + 1, by, w, 3, RGB(255, 170, 60)); rect(bx, by, 1, 3, RGB(40, 30, 30));
     }
     player();
+    if (coop && mate_age < 120 && mate.scene == g.scene) {
+        person(mate.x, mate.y, RGB(220, 60, 60), RGB(110, 70, 40), 0, mate.moving ? (tick / 5) & 3 : -1, mate.dx, mate.dy);
+        text(mate.x - 4, mate.y - 18, "P2", RGB(255, 255, 255));
+    }
     if (OUT && !g.rain && g.mins < 1080)
         for (int i = 0; i < 3; i++) { int x = (i * 230 + tick / 3) % 640 - 80, y = 50 + i * 77; shade(x, y, 40, 14); }
     if (OUT && !g.winter && g.mins >= 1140)
@@ -1092,7 +1230,7 @@ static void panel(const char *title) {
     text(116, 72, title, RGB(120, 40, 30));
 }
 
-static const char *const art[19][10] = {
+static const char *const art[21][10] = {
  { "..aaaaa...", ".aAAAAAa..", ".aa...bAa.", "......bBaa", ".....bB.aa", "....bB....", "...bB.....", "..bB......", ".bB.......", "bB........" },
  { "..........", "...aaaa...", "..a....a..", ".uuuuuu..a", "auUUuuu.aa", "a.uUuuuaa.", "a.uUuuuu..", ".auUuuuu..", "..uuuuuu..", ".........." },
  { "...bbbb...", "....yy....", "...nnnn...", "..nnnnnn..", ".nnnwwnnn.", ".nnwggwnn.", ".nnwGgwnn.", ".nnnwwnnn.", ".NnnnnnnN.", "..NNNNNN.." },
@@ -1111,10 +1249,12 @@ static const char *const art[19][10] = {
  { "..b....b..", ".bBb..bBb.", ".bBb..bBb.", "bbBbbbbBbb", ".BBb..BBb.", ".bBb..bBb.", "bbBbbbbBbb", ".bBb..bBb.", ".bBb..bBb.", ".NNN..NNN." },
  { "..U....U..", "U...UU...U", "..U....U..", "..yyyyyy..", "....aa....", "....aa....", "..aAAAAa..", ".aAAAAAAa.", ".aaaaaaaa.", "..zzzzzz.." },
  { "..........", ".bbbbbbbb.", "bBBBBBBBBb", "bBBBBBBBBb", "kkkkyykkkk", "bbbbyybbbb", "bBBBBBBBBb", "bBBBBBBBBb", "bNNNNNNNNb", ".bbbbbbbb." },
- { "...yyyy...", ".yyyyyyyy.", "...pkpk...", "...pppp...", "bbrrrrrrbb", "y..rrrr..y", "...rrrr...", "....bb....", "....bb....", "....bb...." } };
+ { "...yyyy...", ".yyyyyyyy.", "...pkpk...", "...pppp...", "bbrrrrrrbb", "y..rrrr..y", "...rrrr...", "....bb....", "....bb....", "....bb...." },
+ { "........aA", "........AA", ".......aAa", "......aAa.", ".....aAa..", ".b..aAa...", "..baAa....", "..bba.....", ".BBbb.....", "BB..b....." },
+ { "....gg....", "..gGGGGg..", ".gGGgGGGg.", ".gGGGGgGg.", "..ggGGgg..", "....bb....", "....bb....", "..NNbbNN..", "..NNNNNN..", "...NNNN..." } };
 
 static void icon(int x, int y, int it) {
-    int n = it == SEED ? g.seeds : it == FRUIT ? g.fruit : it == FISH ? g.fish : it == EGG ? g.eggs : it == STONE ? g.stone : it == IORE ? g.ore : it == MILK ? g.milk : it == CHEESE ? g.cheese : it == BERRY ? g.berries : it == WOOD ? g.wood : it == IFENCE ? g.fence : it == ISPRINK ? g.sprink : it == ICHEST ? g.chests : it == ISCARE ? g.scare : -1;
+    int n = it == SEED ? g.seeds : it == FRUIT ? g.fruit : it == FISH ? g.fish : it == EGG ? g.eggs : it == STONE ? g.stone : it == IORE ? g.ore : it == MILK ? g.milk : it == CHEESE ? g.cheese : it == BERRY ? g.berries : it == WOOD ? g.wood : it == IFENCE ? g.fence : it == ISPRINK ? g.sprink : it == ICHEST ? g.chests : it == ISCARE ? g.scare : it == ISAPL ? g.sapl : -1;
     if (!it || !n) return;
     {
         const char *const *p = art[it - 1];
@@ -1200,24 +1340,25 @@ static void title_screen(void) {
     int bob = (tick / 30) & 1;
     bigtext(82, 18 + bob, "MY LITTLE", 6, RGB(70, 30, 36)); bigtext(78, 14 + bob, "MY LITTLE", 6, RGB(255, 244, 214));
     bigtext(156, 56 + bob, "FARM", 10, RGB(70, 30, 36)); bigtext(151, 51 + bob, "FARM", 10, RGB(255, 196, 60));
-    static const char *m[4] = { "CONTINUE", "NEW GAME", "SETTINGS", "EXIT" };
+    static const char *m[5] = { "CONTINUE", "NEW GAME", "SETTINGS", "WITH FRIEND", "EXIT" };
+    static const char *fr[4] = { "HOST FARM", "JOIN FRIEND", "PLAY ALONE", "BACK" };
     const char *st[3] = { g.winter ? "SEASON  WINTER" : "SEASON  AUTO", g.mute ? "SOUND   OFF" : "SOUND   ON", "BACK" };
-    int n = cover ? 0 : screen_id == MENU ? 4 : 3;
+    int n = cover ? 0 : screen_id == MENU ? 5 : screen_id == FRIEND ? 4 : 3;
     for (int i = 0; i < n; i++) {
         int y = 118 + i * 28, on = i == sel;
         rect(168, y - 2, 144, 25, RGB(70, 40, 26));
         rect(170, y, 140, 21, on ? RGB(255, 214, 100) : RGB(204, 146, 86));
         rect(170, y, 140, 3, on ? RGB(255, 240, 170) : RGB(232, 180, 112)); rect(170, y + 18, 140, 3, RGB(150, 96, 56));
-        const char *t = screen_id == MENU ? m[i] : st[i];
+        const char *t = screen_id == MENU ? m[i] : screen_id == FRIEND ? fr[i] : st[i];
         text(240 - (int)strlen(t) * 4, y + 6, t, RGB(60, 30, 20));
         if (on) { int w = (tick / 10) & 1; for (int k = 0; k < 6; k++) { rect(152 + w + k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); rect(327 - w - k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); } }
     }
-    if (!cover) text(4, 262, "V25", RGB(255, 255, 255));
+    if (!cover) text(4, 262, "V27", RGB(255, 255, 255));
 }
 
 static void draw(void) {
-    static const char *names[20] = { "", "HOE", "WATER", "SEEDS", "HAND", "ROD", "FRUIT", "FISH", "EGGS", "STONE", "ORE", "MILK", "CHEESE", "AXE", "BERRY", "WOOD", "FENCE", "SPRINKLER", "CHEST", "SCARECROW" };
-    static const char *items[6] = { "BUY 1 SEED    10", "BUY 5 SEEDS   50", "SELL FRUIT    30", "SELL FISH     20", "SELL GOODS", "EXIT" };
+    static const char *names[22] = { "", "HOE", "WATER", "SEEDS", "HAND", "ROD", "FRUIT", "FISH", "EGGS", "STONE", "ORE", "MILK", "CHEESE", "AXE", "BERRY", "WOOD", "FENCE", "SPRINKLER", "CHEST", "SCARECROW", "SWORD", "TREE" };
+    static const char *items[7] = { "BUY 1 SEED    10", "BUY 5 SEEDS   50", "SELL FRUIT    30", "SELL FISH     20", "SELL GOODS", "BUY TREE      60", "EXIT" };
     char s[64];
     unsigned int ink = RGB(60, 36, 24);
     if (fade) {
@@ -1225,7 +1366,7 @@ static void draw(void) {
         text(224, 132, place[g.scene], RGB(255, 255, 255));
         return;
     }
-    if (screen_id == MENU || screen_id == SETTINGS) { title_screen(); return; }
+    if (screen_id == MENU || screen_id == SETTINGS || screen_id == FRIEND) { title_screen(); return; }
     scene();
     if (fishing == 3) {
         int x = 392, y = 36, h = 180;
@@ -1248,7 +1389,7 @@ static void draw(void) {
     text(4, 3, s, RGB(255, 230, 150));
     snprintf(s, sizeof s, "%02d %02d", g.mins / 60 % 24, g.mins % 60 / 10 * 10);
     text(324, 3, s, RGB(190, 230, 255)); rect(341, 6, 2, 2, RGB(190, 230, 255)); rect(341, 10, 2, 2, RGB(190, 230, 255));
-    text(456, 3, "V25", RGB(150, 220, 255));
+    text(456, 3, "V27", RGB(150, 220, 255));
     text(392, 3, names[held()], RGB(255, 255, 255));
     rect(130, 246, 220, 26, RGB(198, 198, 198));
     for (int k = 0; k < 9; k++) slot(132 + k * 24, 247, k, 0);
@@ -1281,6 +1422,11 @@ static void draw(void) {
             if (i == sel) rect(88, 46 + i * 19, 304, 17, RGB(255, 236, 170));
             text(100, 50 + i * 19, rc[i], ink);
         }
+    } else if (screen_id == HOUSEUP) {
+        panel("HOUSE UPGRADE");
+        snprintf(s, sizeof s, "LEVEL %d OF 2", g.house_up); text(132, 100, s, ink);
+        if (g.house_up < 2) { snprintf(s, sizeof s, "WOOD %d OF %d", g.wood, g.house_up ? 150 : 60); text(132, 124, s, ink); snprintf(s, sizeof s, "GOLD %d OF %d", g.money, g.house_up ? 1000 : 500); text(132, 144, s, ink); text(132, 168, g.house_up ? "ADDS A KITCHEN" : "ADDS A ROOM", ink); }
+        text(116, 204, "X UPGRADE   O CLOSE", ink);
     } else if (screen_id == STORAGE) {
         panel("CHEST");
         for (int i = 0; i < 2; i++) { if (i == sel) rect(108, 92 + i * 20, 264, 18, RGB(255, 236, 170)); text(132, 96 + i * 20, i ? "TAKE EVERYTHING" : "PUT ALL GOODS IN", ink); }
@@ -1289,11 +1435,11 @@ static void draw(void) {
         text(116, 204, "X CHOOSE   O CLOSE", ink);
     } else if (screen_id == STORE) {
         panel("SEED SHOP");
-        for (int i = 0; i < 6; i++) {
-            if (i == sel) rect(108, 92 + i * 20, 264, 18, RGB(255, 236, 170));
-            text(132, 96 + i * 20, items[i], ink);
+        for (int i = 0; i < 7; i++) {
+            if (i == sel) rect(108, 86 + i * 17, 264, 18, RGB(255, 236, 170));
+            text(132, 90 + i * 17, items[i], ink);
         }
-        rect(116, 98 + sel * 20, 6, 6, RGB(180, 60, 50));
+        rect(116, 92 + sel * 17, 6, 6, RGB(180, 60, 50));
         text(116, 200, "X BUY OR SELL   O CLOSE", ink);
     }
     if (talk >= 0) {
@@ -1337,7 +1483,17 @@ static int audio_thread(SceSize args, void *argp) {
     /* original riff in E minor, one entry per eighth note; 0 = rest */
     static const int lead[32] = { 330,330,0,392, 494,0,440,392, 370,370,0,330, 294,0,247,0, 330,330,0,392, 494,0,587,494, 440,0,392,370, 330,0,0,0 };
     static const int bass[8] = { 82,82,110,98, 82,82,73,62 };
+    FILE *wav = fopen("menu.wav", "rb"); /* 22050 Hz, mono, 16 bit */
+    if (wav) fseek(wav, 44, SEEK_SET);
     for (int b = 0; ; b ^= 1) {
+        if (wav && snd_menu == 1) {
+            static short in[256];
+            int n = fread(in, 2, 256, wav);
+            if (n < 256) { fseek(wav, 44, SEEK_SET); memset(in + n, 0, (256 - n) * 2); }
+            for (int i = 0; i < 512; i++) buf[b][i * 2] = buf[b][i * 2 + 1] = snd_mute ? 0 : in[i / 2];
+            sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, buf[b]);
+            continue;
+        }
         for (int i = 0; i < 512; i++, t++) {
             int v;
             q += snd_f * 97391u;
@@ -1380,6 +1536,8 @@ int main(void) {
     new_game();
     load_game();
     show_item(AXE);
+    show_item(SWORD);
+    g.map[4][7] = SIGN; g.map[7][0] = g.map[8][0] = PATH;
     plant(g.map, 0);
     snd_mute = g.mute;
     enter(g.scene, g.x, g.y); fade = 0;
@@ -1405,7 +1563,9 @@ int main(void) {
         if ((b & PSP_CTRL_UP) || pad.Ly < 60) dy = -1;
         if ((b & PSP_CTRL_DOWN) || pad.Ly > 196) dy = 1;
         update(hit, dx, dy);
-        snd_menu = screen_id == MENU || screen_id == SETTINGS ? 1 : g.scene == TOWN && abs(g.x - 276) < 80 && abs(g.y - 176) < 70 ? 2 : 0;
+        net_tick();
+        if (mate_age < 9999 && ++mate_age == 180) say("FRIEND LOST");
+        snd_menu = screen_id == MENU || screen_id == SETTINGS || screen_id == FRIEND ? 1 : g.scene == TOWN && abs(g.x - 276) < 80 && abs(g.y - 176) < 70 ? 2 : 0;
         /* draw into the hidden buffer, then flip */
         buf ^= 1;
         fb = (unsigned int *)(0x44000000 + buf * 0x88000);
@@ -1507,7 +1667,26 @@ int main(void) {
     fade = 0; msgt = 0; shot("big.ppm");
     enter(FARM, 7 * TS, 5 * TS); fade = 0; screen_id = PLAY; for (int i = 0; i < 4; i++) g.map[6][8 + i] = FENCE + i;
     msgt = 0; g.mins = 420; shot("yard.ppm");
-    save_game(); load_game(); CHECK(g.map[6][8] == FENCE && g.map[2][24] == CAVE);
+    save_game(); load_game(); CHECK(g.map[6][8] == FENCE && g.map[7][0] == PATH);
+    screen_id = PLAY; talk = -1; g.mins = 1200; g.energy = 100; enter(FOREST, 14 * TS, 7 * TS - 8); fade = 0; wx_[0] = g.x + 20; wy_[0] = g.y; memset(g.inv, 0, 36); g.inv[0] = SWORD; g.tool = 0; msgt = 0; shot("forest.ppm");
+    { int m = g.money; action(); CHECK(g.money == m + 30); }
+    g.mins = 600; enter(LAKE, 6 * TS, 8 * TS - 12); fade = 0; msgt = 0; shot("lake.ppm");
+    level = 1; enter(MINE, (8 + 7) * TS, 4 * TS - 10); fade = 0; dirx = 0; diry = -1; action(); CHECK(level == 2);
+    enter(TOWN, 13 * TS, 6 * TS); fade = 0; msgt = 0; shot("town26.ppm");
+    for (int i = 0; i < 30000; i++) { rnd = rnd * 75 + 74; update(rnd % 7 ? 0 : (rnd >> 8) & 2047, (int)(rnd % 3) - 1, (int)(rnd / 3 % 3) - 1); if (i % 101 == 0) draw(); }
+    { /* host and guest farms stay the same */
+        static Game host, guest; static Packet p;
+        static unsigned char gs[3][MH][MW];
+        new_game(); host = g; guest = g;
+        g = guest; coop = 2; shadow_copy(); memcpy(gs, shadow, sizeof gs);
+        g.map[9][10] = SOIL; g.crop[9][10] = 1; net_pack(&p); guest = g;
+        g = host; coop = 1; net_apply(&p); CHECK(g.map[9][10] == SOIL && g.crop[9][10] == 1);
+        g.map[11][12] = WET; g.day = 5; host = g;
+        for (int i = 0; i < MH; i++) { g = host; coop = 1; net_pack(&p); g = guest; coop = 2; memcpy(shadow, gs, sizeof gs); shadow[0][9][10] = SOIL; shadow[1][9][10] = 1; net_apply(&p); memcpy(gs, shadow, sizeof gs); gs[0][9][10] = SOIL; guest = g; }
+        CHECK(guest.map[11][12] == WET && guest.day == 5 && guest.map[9][10] == SOIL);
+    }
+    coop = 0; fade = 0; screen_id = MENU; sel = 3; update(K_USE, 0, 0); CHECK(screen_id == FRIEND); shot("friend.ppm"); update(K_USE, 0, 0); CHECK(coop == 1); fade = 0; msgt = 0;
+    enter(FARM, 10 * TS, 6 * TS); fade = 0; net_pack(&mate); mate.x += 30; mate.dx = 0; mate.dy = 1; mate_age = 0; shot("coop.ppm"); begin(0); CHECK(coop == 0);
     puts("OK");
     return 0;
 }
