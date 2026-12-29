@@ -60,7 +60,7 @@ static Game g;
 static unsigned char other[MH][MW], (*map)[MW];
 static unsigned int world[512 * 272];
 static int fade, sitting, quit;
-static const char *place[7] = { "FARM", "HOME", "TOWN", "MINE", "VILLAGE", "FOREST", "LAKE" };
+static const char *place[7] = { "FARM", "HOME", "TOWN", "MINE", "VILLAGE", "FOREST", "RIVER" };
 static struct { const char *name, *line[3]; int x, y, girl; unsigned int shirt, hair; } npc[8] = {
  { "MAX",   { "HI NEIGHBOUR", "I LOVE FISHING IN YOUR POND", "PRESS X AGAIN WHEN THE BITE COMES" }, 144, 150, 0, RGB(50,150,80), RGB(90,56,30) },
  { "IVAN",  { "GOOD TO SEE YOU", "THE SHOP HAS FRESH SEEDS", "WATER THEM AND THEN GO TO SLEEP" }, 368, 146, 0, RGB(200,120,40), RGB(30,30,30) },
@@ -158,15 +158,19 @@ static void enter(int sc, int px, int py) {
             if ((y == 7 || y == 8) && x > 3) other[y][x] = PATH;
         }
         for (int i = 0; i < 60; i++) { int x, y; if (ftree(i, &x, &y) && (!g.forest_day[i] || g.day - g.forest_day[i] >= 2)) other[y][x] = TREE; }
-        for (int y = 2; y < 5; y++) for (int x = 2; x < 6; x++) other[y][x] = CAVE;
+        /* No cave entrance in the forest/main outdoor map. */
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++)
+            if (other[y][x] == CAVE) other[y][x] = GRASS;
         for (int i = 0; i < 3; i++) { wx_[i] = (8 + i * 8) * TS; wy_[i] = (i == 1 ? 11 : 6) * TS; whp[i] = 2; }
     } else if (sc == LAKE) {
+        /* RIVER: a clear water channel with a wooden bridge at the entrance. */
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
-            int dx = x - 17, dy = y - 9;
-            other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : dx * dx * 36 + dy * dy * 121 < 121 * 34 ? WATER : GRASS;
-            if ((y == 7 || y == 8) && x < 6) other[y][x] = PATH;
+            int bend = 8 + (x > 17 ? 1 : 0) + (x > 23 ? 1 : 0);
+            other[y][x] = (y == 1 || y >= MH - 2) ? TREE :
+                (y >= bend - 2 && y <= bend + 2 ? WATER : GRASS);
+            if ((y == 7 || y == 8) && x < 9) other[y][x] = PATH;
         }
-        for (int x = 6; x < 13; x++) other[8][x] = FLOOR; /* pier */
+        for (int x = 0; x < 10; x++) other[8][x] = FLOOR; /* bridge */
     } else if (sc == MINE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             int h = (x * 37 + y * 91 + x * y * 7 + g.day * 13 + level * 17) % 29;
@@ -187,7 +191,7 @@ static void enter(int sc, int px, int py) {
     } else if (sc == VILLAGE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : GRASS;
-            if ((y == 7 || y == 8) && x < MW - 1) other[y][x] = PATH;
+            if (y == 7 || y == 8) other[y][x] = PATH;
         }
         for (int y = 1; y < 5; y++) for (int x = 0; x < 4; x++) other[y][3 + x] = other[y][11 + x] = other[y][21 + x] = HOUSE;
         other[10][14] = other[10][15] = other[11][14] = other[11][15] = XTREE; /* the well */
@@ -244,7 +248,8 @@ static void load_game(void) {
     for (int y = 0; y < MH; y++)
         for (int x = 0; x < MW; x++) {
             int a = fresh[y][x], b = g.map[y][x];
-            if (a == HOUSE || a == CAVE || a == WATER || a == PATH || a == SIGN || (a == TREE && (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2))) g.map[y][x] = a;
+            if (b == CAVE) { g.map[y][x] = GRASS; continue; }
+            if (a == HOUSE || a == WATER || a == PATH || a == SIGN || (a == TREE && (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2))) g.map[y][x] = a;
             else if (b == SIGN || !(b <= WET || b >= FENCE)) g.map[y][x] = GRASS;
         }
 }
@@ -373,7 +378,7 @@ static void action(void) {
     }
     if (*t == TABLE) { screen_id = CRAFT; sel = 0; return; }
     if (*t == HOUSE && g.scene == FARM) { beep(300, 10); enter(HOME, 14 * TS + 8, 10 * TS); return; }
-    if (*t == CAVE) { beep(200, 14); level = g.best / 5 * 5 + 1; enter(MINE, 14 * TS + 8, 11 * TS); return; }
+    if (*t == CAVE) { *t = GRASS; return; } /* old cave tiles are removed, not enterable */
     if (*t == LADDER && g.scene == MINE) { level++; if (level - 1 > g.best) { g.best = level - 1; if (g.best % 5 == 0) g.money += g.best * 20; } beep(350, 15); enter(MINE, 14 * TS + 8, 11 * TS); return; }
     if (g.scene == MINE) {
         if (held() != HOE && held() != SWORD) { say("USE HOE OR SWORD"); return; }
@@ -1088,7 +1093,7 @@ static void scene(void) {
         rect(196, 140, 48, 30, RGB(80, 120, 170)); rect(200, 144, 40, 22, RGB(120, 165, 205));
     } else if (g.scene == LAKE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == WATER) disc(x * TS + 8, y * TS + 8, 13, g.winter ? RGB(150,200,236) : y > 5 && y < 12 && x > 13 && x < 23 ? RGB(34,92,176) : RGB(52,126,208));
-        for (int x = 6 * TS; x < 13 * TS; x += TS) { rect(x, 8 * TS, 16, 16, RGB(150,100,60)); rect(x, 8 * TS, 16, 2, RGB(196,140,86)); rect(x, 9 * TS - 2, 16, 2, RGB(96,60,36)); rect(x + 7, 8 * TS, 1, 16, RGB(96,60,36)); }
+        for (int x = 0; x < 10 * TS; x += TS) { rect(x, 8 * TS, 16, 16, RGB(150,100,60)); rect(x, 8 * TS, 16, 2, RGB(196,140,86)); rect(x, 9 * TS - 2, 16, 2, RGB(96,60,36)); rect(x + 7, 8 * TS, 1, 16, RGB(96,60,36)); }
         for (int i = 0; i < 10; i++) { /* fish shadows, each species its own size */
             int k = i % 5, a = (tick * (k + 2) / 4 + i * 97) % 240, way = a < 120 ? 1 : -1, fx = 215 + (a < 120 ? a : 240 - a), fy = 82 + i * 13;
             if (map[fy / TS][fx / TS] != WATER) continue;
