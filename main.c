@@ -166,7 +166,7 @@ static void enter(int sc, int px, int py) {
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : dx * dx * 36 + dy * dy * 121 < 121 * 34 ? WATER : GRASS;
             if ((y == 7 || y == 8) && (x < 6 || x >= 24 && x < MW - 1)) other[y][x] = PATH;
         }
-        for (int x = 6; x < 13; x++) other[8][x] = FLOOR; /* pier */
+        for (int x = 6; x < 29; x++) other[8][x] = FLOOR; /* continuous pier/bridge from the east path to the lake */
     } else if (sc == MINE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             int h = (x * 37 + y * 91 + x * y * 7 + g.day * 13 + level * 17) % 29;
@@ -1084,7 +1084,7 @@ static void scene(void) {
         rect(196, 140, 48, 30, RGB(80, 120, 170)); rect(200, 144, 40, 22, RGB(120, 165, 205));
     } else if (g.scene == LAKE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (map[y][x] == WATER) disc(x * TS + 8, y * TS + 8, 13, g.winter ? RGB(150,200,236) : y > 5 && y < 12 && x > 13 && x < 23 ? RGB(34,92,176) : RGB(52,126,208));
-        for (int x = 6 * TS; x < 13 * TS; x += TS) { rect(x, 8 * TS, 16, 16, RGB(150,100,60)); rect(x, 8 * TS, 16, 2, RGB(196,140,86)); rect(x, 9 * TS - 2, 16, 2, RGB(96,60,36)); rect(x + 7, 8 * TS, 1, 16, RGB(96,60,36)); }
+        for (int x = 6 * TS; x < 29 * TS; x += TS) { rect(x, 8 * TS, 16, 16, RGB(150,100,60)); rect(x, 8 * TS, 16, 2, RGB(196,140,86)); rect(x, 9 * TS - 2, 16, 2, RGB(96,60,36)); rect(x + 7, 8 * TS, 1, 16, RGB(96,60,36)); }
         for (int i = 0; i < 10; i++) { /* fish shadows, each species its own size */
             int k = i % 5, a = (tick * (k + 2) / 4 + i * 97) % 240, way = a < 120 ? 1 : -1, fx = 215 + (a < 120 ? a : 240 - a), fy = 82 + i * 13;
             if (map[fy / TS][fx / TS] != WATER) continue;
