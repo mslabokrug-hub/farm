@@ -36,16 +36,16 @@ static const struct { const char *name, *line; int x, y, girl; } folk[3] = {
     { "DID OSYP", "IN MY DAY WE DUG BY HAND", 130, 148, 0 }, { "BABA HANNA", "THE WELL WATER IS COLD AND SWEET", 268, 150, 1 }, { "NADIA", "MY SHEEP LOVE THIS GRASS", 340, 176, 1 } };
 static int sx[3], sy[3], hurt;
 static volatile int snd_f, snd_n, snd_mute, snd_menu = 1, menu_track = 1, kurt_track = 3;
-#define MTRACK ((g.mtrack + 1) % 4)
-#define KTRACK ((g.ktrack + 2) % 3 + 1)
-static const char *tname[4] = { "GAME TUNE", "BOWIE", "TEEN SPIRIT", "UNPLUGGED" };
+#define MTRACK ((g.mtrack + 1) % 6)
+#define KTRACK ((g.ktrack + 2) % 5 + 1)
+static const char *tname[6] = { "GAME TUNE", "BOWIE", "TEEN SPIRIT", "UNPLUGGED", "ALL APOLOGIES", "LITHIUM" };
 static void beep(int f, int n) { snd_f = f; snd_n = n; }
 
 typedef struct {
     int magic, day, money, seeds, energy, x, y, tool, fruit, fish;
     int scene, winter, mute;
     unsigned char inv[36]; /* slots 0..8 = hotbar */
-    int eggs, mins, rain, laid; /* added in V32: keep at the end so old saves still load */
+    int eggs, mins, rain, laid; /* added in V33: keep at the end so old saves still load */
     int stone, ore, talked, qnpc, qitem, qdone, hearts[8];
     int milk, cheese, bonus, milked, up_hoe, up_can, up_rod;
     unsigned char ctype[MH][MW];
@@ -319,7 +319,7 @@ static void action(void) {
             if (!(g.milked & (1 << i)) && abs(cow[i][0] + 4 - g.x) < 28 && abs(cow[i][1] - g.y) < 24) {
                 g.milked |= 1 << i; g.milk++; show_item(MILK); beep(220, 20); say("YOU GOT MILK"); return;
             }
-    if (g.scene == TOWN && abs(g.x - 276) < 28 && abs(g.y - 180) < 30) { g.ktrack = (g.ktrack + 1) % 3; { char b[48]; snprintf(b, sizeof b, "NOW HE PLAYS  %s", tname[KTRACK]); say(b); } return; }
+    if (g.scene == TOWN && abs(g.x - 276) < 28 && abs(g.y - 180) < 30) { g.ktrack = (g.ktrack + 1) % 5; { char b[48]; snprintf(b, sizeof b, "NOW HE PLAYS  %s", tname[KTRACK]); say(b); } return; }
     if (g.scene == VILLAGE)
         for (int i = 0; i < 3; i++)
             if (abs(folk[i].x - g.x) < 26 && abs(folk[i].y - g.y) < 26) {
@@ -517,7 +517,7 @@ static void update(int hit, int dx, int dy) {
         } else if (screen_id == SETTINGS) {
             if ((hit & K_USE) && sel == 0) g.winter ^= 1;
             if ((hit & K_USE) && sel == 1) g.mute ^= 1;
-            if ((hit & K_USE) && sel == 2) g.mtrack = (g.mtrack + 1) % 4;
+            if ((hit & K_USE) && sel == 2) g.mtrack = (g.mtrack + 1) % 6;
             if (((hit & K_USE) && sel == 3) || (hit & K_BACK)) { screen_id = MENU; sel = 2; }
         } else if (hit & K_USE) {
             if (sel == 0) { screen_id = PLAY; fade = 30; }
@@ -1373,7 +1373,7 @@ static void title_screen(void) {
         text(240 - (int)strlen(t) * 4, y + 6, t, RGB(60, 30, 20));
         if (on) { int w = (tick / 10) & 1; for (int k = 0; k < 6; k++) { rect(152 + w + k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); rect(327 - w - k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); } }
     }
-    if (!cover) text(4, 262, "V32", RGB(255, 255, 255));
+    if (!cover) text(4, 262, "V33", RGB(255, 255, 255));
 }
 
 static void draw(void) {
@@ -1416,7 +1416,7 @@ static void draw(void) {
     text(4, 3, s, RGB(255, 230, 150));
     snprintf(s, sizeof s, "%02d %02d", g.mins / 60 % 24, g.mins % 60 / 10 * 10);
     text(324, 3, s, RGB(190, 230, 255)); rect(341, 6, 2, 2, RGB(190, 230, 255)); rect(341, 10, 2, 2, RGB(190, 230, 255));
-    text(456, 3, "V32", RGB(150, 220, 255));
+    text(456, 3, "V33", RGB(150, 220, 255));
     text(392, 3, names[held()], RGB(255, 255, 255));
     rect(130, 246, 220, 26, RGB(198, 198, 198));
     for (int k = 0; k < 9; k++) slot(132 + k * 24, 247, k, 0);
@@ -1510,7 +1510,7 @@ static int audio_thread(SceSize args, void *argp) {
     /* original riff in E minor, one entry per eighth note; 0 = rest */
     static const int lead[32] = { 330,330,0,392, 494,0,440,392, 370,370,0,330, 294,0,247,0, 330,330,0,392, 494,0,587,494, 440,0,392,370, 330,0,0,0 };
     static const int bass[8] = { 82,82,110,98, 82,82,73,62 };
-    static const char *const files[4] = { 0, "menu.wav", "teen.wav", "unplugged.wav" }; /* 22050 Hz, mono, 16 bit */
+    static const char *const files[6] = { 0, "menu.wav", "teen.wav", "unplugged.wav", "apologies.wav", "lithium.wav" }; /* 22050 Hz, mono, 16 bit */
     FILE *wav = 0;
     int playing = 0;
     for (int b = 0; ; b ^= 1) {
@@ -1727,9 +1727,9 @@ int main(void) {
     level = 1; enter(MINE, 15 * TS, 4 * TS - 10); fade = 0; dirx = 0; diry = -1; for (int i = 2; i <= 4; i++) { g.x = (8 + level * 7 % 14) * TS; g.y = 4 * TS - 10; dirx = 0; diry = -1; action(); CHECK(level == i); fade = 0; }
     g.x = (8 + level * 7 % 14) * TS; g.y = 5 * TS; msgt = 0; shot("levels.ppm");
     coop = 0; cover = 0; g.mtrack = g.ktrack = 0; CHECK(MTRACK == 1 && KTRACK == 3);
-    screen_id = SETTINGS; fade = 0; sel = 2; for (int i = 2; i <= 5; i++) { update(K_USE, 0, 0); CHECK(MTRACK == i % 4); }
+    screen_id = SETTINGS; fade = 0; sel = 2; for (int i = 2; i <= 7; i++) { update(K_USE, 0, 0); CHECK(MTRACK == i % 6); }
     shot("set.ppm"); sel = 3; update(K_USE, 0, 0); CHECK(screen_id == MENU);
-    screen_id = PLAY; talk = -1; enter(TOWN, 276, 180); fade = 0; for (int i = 0; i < 3; i++) { action(); CHECK(KTRACK == i + 1); }
+    screen_id = PLAY; talk = -1; enter(TOWN, 276, 180); fade = 0; for (int i = 0; i < 5; i++) { action(); CHECK(KTRACK == (3 + i) % 5 + 1); }
     puts("OK");
     return 0;
 }
