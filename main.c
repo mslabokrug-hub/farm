@@ -158,9 +158,8 @@ static void enter(int sc, int px, int py) {
             if ((y == 7 || y == 8) && x > 3) other[y][x] = PATH;
         }
         for (int i = 0; i < 60; i++) { int x, y; if (ftree(i, &x, &y) && (!g.forest_day[i] || g.day - g.forest_day[i] >= 2)) other[y][x] = TREE; }
-        /* No cave entrance in the forest/main outdoor map. */
-        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++)
-            if (other[y][x] == CAVE) other[y][x] = GRASS;
+        /* The mine entrance is in the forest, beside the central path. */
+        other[6][15] = CAVE;
         for (int i = 0; i < 3; i++) { wx_[i] = (8 + i * 8) * TS; wy_[i] = (i == 1 ? 11 : 6) * TS; whp[i] = 2; }
     } else if (sc == LAKE) {
         /* RIVER: a clear water channel with a wooden bridge at the entrance. */
@@ -378,7 +377,8 @@ static void action(void) {
     }
     if (*t == TABLE) { screen_id = CRAFT; sel = 0; return; }
     if (*t == HOUSE && g.scene == FARM) { beep(300, 10); enter(HOME, 14 * TS + 8, 10 * TS); return; }
-    if (*t == CAVE) { *t = GRASS; return; } /* old cave tiles are removed, not enterable */
+    if (*t == CAVE && g.scene == FOREST) { enter(MINE, 14 * TS + 8, 11 * TS); return; }
+    if (*t == CAVE) return;
     if (*t == LADDER && g.scene == MINE) { level++; if (level - 1 > g.best) { g.best = level - 1; if (g.best % 5 == 0) g.money += g.best * 20; } beep(350, 15); enter(MINE, 14 * TS + 8, 11 * TS); return; }
     if (g.scene == MINE) {
         if (held() != HOE && held() != SWORD) { say("USE HOE OR SWORD"); return; }
@@ -400,6 +400,12 @@ static void action(void) {
         g.fbonus -= g.fbonus / g.fish; g.fish--; g.energy = g.energy > 75 ? 100 : g.energy + 25;
         say("ATE A FISH  PLUS 25 ENERGY"); beep(440, 15); swing = 20; return;
     }
+    if (held() == ROD && *t == WATER && (g.scene == FARM || g.scene == LAKE)) {
+        rnd = rnd * 1103515245u + 12345u + tick;
+        fishing = 1; fish_t = 60 + (rnd >> 16) % 150;
+        say("WAIT FOR THE BITE");
+        return;
+    }
     if (g.scene != FARM) return;
     unsigned char *c = &g.crop[y][x];
     if (held() == HAND) {
@@ -414,10 +420,6 @@ static void action(void) {
     else if (held() == SEED && (*t == SOIL || *t == WET) && !*c) {
         if (!g.seeds) { say("NO SEEDS"); return; }
         g.seeds--; *c = 1; g.ctype[y][x] = season() % 3; g.money += 15; say("PLANTED  PLUS 15");
-    } else if (held() == ROD && *t == WATER) {
-        rnd = rnd * 1103515245u + 12345u + tick;
-        fishing = 1; fish_t = 60 + (rnd >> 16) % 150;
-        say("WAIT FOR THE BITE");
     } else return;
     if ((held() == HOE && g.up_hoe) || (held() == CAN && g.up_can))
         for (int k = 1; k < 3; k++) {
@@ -653,7 +655,7 @@ static void update(int hit, int dx, int dy) {
             if (!hurt && abs(sx[i] - g.x) < 10 && abs(sy[i] - g.y) < 10) { g.energy -= 10; hurt = 60; say("A SLIME HIT YOU"); beep(110, 20); }
         }
         if (g.energy <= 0) { sleep_day(); g.energy = 50; enter(HOME, 14 * TS + 8, 8 * TS); return; }
-        if (g.y > 12 * TS - 6 && g.x > 13 * TS && g.x < 16 * TS) { enter(FOREST, 4 * TS - 8, 5 * TS); return; }
+        if (g.y > 12 * TS - 6 && g.x > 13 * TS && g.x < 16 * TS) { enter(FOREST, 15 * TS, 7 * TS); return; }
     }
     moving = dx || dy;
     move(dx, dy);
@@ -702,6 +704,7 @@ static void draw_tile(int x, int y) {
         if (t == MAT) rect(px, py + 3, TS, 11, RGB(170, 60, 60));
         return;
     }
+    if (t == CAVE) { rect(px, py + 5, TS, 11, RGB(92, 72, 52)); rect(px + 2, py + 2, 12, 14, RGB(54, 42, 38)); rect(px + 4, py + 5, 8, 11, RGB(12, 10, 14)); rect(px + 1, py + 3, 14, 2, RGB(126, 96, 64)); }
     if (t == SIGN) { rect(px + 7, py + 7, 3, 9, RGB(96,60,36)); rect(px, py, 16, 10, RGB(96,60,36)); rect(px + 1, py + 1, 14, 8, RGB(232,190,120)); rect(px + 7, py + 2, 2, 6, RGB(40,130,60)); rect(px + 5, py + 4, 6, 2, RGB(40,130,60)); }
     if (t == SAPL || t == SAPL2) { int hh = t == SAPL ? 5 : 9; rect(px + 7, py + 15 - hh, 2, hh, RGB(110,72,42)); disc(px + 8, py + 14 - hh, hh / 2, RGB(52,134,60)); }
     if (t == LADDER) { rect(px + 1, py + 1, 14, 14, RGB(18,12,20)); rect(px + 3, py + 2, 2, 13, RGB(180,124,70)); rect(px + 11, py + 2, 2, 13, RGB(180,124,70)); for (int k = 4; k < 15; k += 3) rect(px + 3, py + k, 10, 1, RGB(200,148,90)); }
