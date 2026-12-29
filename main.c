@@ -164,7 +164,7 @@ static void enter(int sc, int px, int py) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             int dx = x - 17, dy = y - 9;
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : dx * dx * 36 + dy * dy * 121 < 121 * 34 ? WATER : GRASS;
-            if ((y == 7 || y == 8) && x < 6) other[y][x] = PATH;
+            if ((y == 7 || y == 8) && (x < 6 || x >= 24 && x < MW - 1)) other[y][x] = PATH;
         }
         for (int x = 6; x < 13; x++) other[8][x] = FLOOR; /* pier */
     } else if (sc == MINE) {
@@ -622,7 +622,7 @@ static void update(int hit, int dx, int dy) {
     if (coop != 2 && tick % 40 == 0 && ++g.mins >= 1560) { sleep_day(); fade = 60; }
     if (g.scene == FARM && g.x < 4) { enter(FOREST, 28 * TS - 12, g.y); return; }
     if (g.scene == FOREST && g.x > 29 * TS - 14) { enter(FARM, TS + 4, g.y); return; }
-    if (g.scene == VILLAGE && g.x > 29 * TS - 14) { enter(LAKE, TS + 4, g.y); return; }
+    if (g.scene == VILLAGE && g.x > 29 * TS - 14) { enter(LAKE, 28 * TS, g.y); return; }
     if (g.scene == LAKE && g.x < 4) { enter(VILLAGE, 28 * TS - 12, g.y); return; }
     if (g.scene == FOREST && g.mins >= 1140) {
         if (bite_cd) bite_cd--;
