@@ -164,9 +164,9 @@ static void enter(int sc, int px, int py) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             int dx = x - 17, dy = y - 9;
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : dx * dx * 36 + dy * dy * 121 < 121 * 34 ? WATER : GRASS;
-            if ((y == 7 || y == 8) && (x < 6 || x >= 24 && x < MW - 1)) other[y][x] = PATH;
+            if (y == 7 || y == 8) other[y][x] = (x < 6 || x >= 24) ? PATH : other[y][x]; /* clear both lake exits through the edge */
         }
-        for (int x = 6; x < 29; x++) other[8][x] = FLOOR; /* continuous pier/bridge from the east path to the lake */
+        for (int x = 6; x < 29; x++) other[8][x] = FLOOR; /* continuous, walkable pier from the east entrance to the lake */
     } else if (sc == MINE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             int h = (x * 37 + y * 91 + x * y * 7 + g.day * 13 + level * 17) % 29;
@@ -187,7 +187,7 @@ static void enter(int sc, int px, int py) {
     } else if (sc == VILLAGE) {
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
             other[y][x] = (x == 0 || x == MW - 1 || y == 1 || y >= MH - 2) ? TREE : GRASS;
-            if ((y == 7 || y == 8) && x < MW - 1) other[y][x] = PATH;
+            if (y == 7 || y == 8) other[y][x] = PATH; /* open the full village exit, including the edge tile */
         }
         for (int y = 1; y < 5; y++) for (int x = 0; x < 4; x++) other[y][3 + x] = other[y][11 + x] = other[y][21 + x] = HOUSE;
         other[10][14] = other[10][15] = other[11][14] = other[11][15] = XTREE; /* the well */
@@ -622,8 +622,8 @@ static void update(int hit, int dx, int dy) {
     if (coop != 2 && tick % 40 == 0 && ++g.mins >= 1560) { sleep_day(); fade = 60; }
     if (g.scene == FARM && g.x < 4) { enter(FOREST, 28 * TS - 12, g.y); return; }
     if (g.scene == FOREST && g.x > 29 * TS - 14) { enter(FARM, TS + 4, g.y); return; }
-    if (g.scene == VILLAGE && g.x > 29 * TS - 14) { enter(LAKE, 28 * TS, g.y); return; }
-    if (g.scene == LAKE && g.x < 4) { enter(VILLAGE, 28 * TS - 12, g.y); return; }
+    if (g.scene == VILLAGE && g.x > 29 * TS - 14 && g.y >= 6 * TS && g.y < 10 * TS) { enter(LAKE, 28 * TS, 7 * TS); return; }
+    if (g.scene == LAKE && g.x < 4 && g.y >= 6 * TS && g.y < 10 * TS) { enter(VILLAGE, 28 * TS - 12, 7 * TS); return; }
     if (g.scene == FOREST && g.mins >= 1140) {
         if (bite_cd) bite_cd--;
         for (int i = 0; i < 3; i++) {
