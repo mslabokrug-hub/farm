@@ -45,7 +45,7 @@ typedef struct {
     int magic, day, money, seeds, energy, x, y, tool, fruit, fish;
     int scene, winter, mute;
     unsigned char inv[36]; /* slots 0..8 = hotbar */
-    int eggs, mins, rain, laid; /* added in V33: keep at the end so old saves still load */
+    int eggs, mins, rain, laid; /* added in V34: keep at the end so old saves still load */
     int stone, ore, talked, qnpc, qitem, qdone, hearts[8];
     int milk, cheese, bonus, milked, up_hoe, up_can, up_rod;
     unsigned char ctype[MH][MW];
@@ -403,6 +403,13 @@ static void action(void) {
         if (g.energy >= 100) { say("NOT HUNGRY"); return; }
         g.fbonus -= g.fbonus / g.fish; g.fish--; g.energy = g.energy > 75 ? 100 : g.energy + 25;
         say("ATE A FISH  PLUS 25 ENERGY"); beep(440, 15); swing = 20; return;
+    }
+    if (held() == ROD && *t == WATER) {
+        if (g.energy < 2) { say("TOO TIRED  GO SLEEP"); return; }
+        rnd = rnd * 1103515245u + 12345u + tick;
+        fishing = 1; fish_t = 60 + (rnd >> 16) % 150;
+        say("WAIT FOR THE BITE"); swing = 20; g.energy -= 2; beep(600, 4);
+        return;
     }
     if (g.scene != FARM) return;
     unsigned char *c = &g.crop[y][x];
@@ -1373,7 +1380,7 @@ static void title_screen(void) {
         text(240 - (int)strlen(t) * 4, y + 6, t, RGB(60, 30, 20));
         if (on) { int w = (tick / 10) & 1; for (int k = 0; k < 6; k++) { rect(152 + w + k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); rect(327 - w - k, y + 5 + k, 1, 12 - k * 2, RGB(255, 255, 255)); } }
     }
-    if (!cover) text(4, 262, "V33", RGB(255, 255, 255));
+    if (!cover) text(4, 262, "V34", RGB(255, 255, 255));
 }
 
 static void draw(void) {
@@ -1416,7 +1423,7 @@ static void draw(void) {
     text(4, 3, s, RGB(255, 230, 150));
     snprintf(s, sizeof s, "%02d %02d", g.mins / 60 % 24, g.mins % 60 / 10 * 10);
     text(324, 3, s, RGB(190, 230, 255)); rect(341, 6, 2, 2, RGB(190, 230, 255)); rect(341, 10, 2, 2, RGB(190, 230, 255));
-    text(456, 3, "V33", RGB(150, 220, 255));
+    text(456, 3, "V34", RGB(150, 220, 255));
     text(392, 3, names[held()], RGB(255, 255, 255));
     rect(130, 246, 220, 26, RGB(198, 198, 198));
     for (int k = 0; k < 9; k++) slot(132 + k * 24, 247, k, 0);
@@ -1730,6 +1737,24 @@ int main(void) {
     screen_id = SETTINGS; fade = 0; sel = 2; for (int i = 2; i <= 7; i++) { update(K_USE, 0, 0); CHECK(MTRACK == i % 6); }
     shot("set.ppm"); sel = 3; update(K_USE, 0, 0); CHECK(screen_id == MENU);
     screen_id = PLAY; talk = -1; enter(TOWN, 276, 180); fade = 0; for (int i = 0; i < 5; i++) { action(); CHECK(KTRACK == (3 + i) % 5 + 1); }
+    { /* cast from the lake pier, in three directions, and catch every species */
+      coop = 0; cover = 0; g.winter = 0; new_game(); screen_id = PLAY; talk = -1; g.mins = 600;
+      enter(LAKE, 10 * TS, 8 * TS - 12); fade = 0; g.tool = 4; CHECK(g.inv[4] == ROD);
+      static const int d[2][2] = { {0,1}, {0,-1} };
+      for (int k = 0; k < 2; k++) { fishing = 0; dirx = d[k][0]; diry = d[k][1]; action(); CHECK(fishing == 1); }
+      int seen[5] = { 0 }, caught = 0;
+      for (int n = 0; n < 200; n++) {
+          g.energy = 100; fishing = 0; fly = 0; dirx = 0; diry = 1; action(); CHECK(fishing == 1);
+          while (fishing == 1) { fade = 0; update(0, 0, 0); }
+          update(K_USE, 0, 0); CHECK(fishing == 3); seen[fkind] = 1;
+          while (fishing == 3) { holding = fpos > bar + BAR / 2; update(0, 0, 0); }
+          if (fly) { while (fly) update(0, 0, 0); caught++; }
+          rnd = rnd * 75 + 74 + n;
+      }
+      holding = 0;
+      printf("species %d%d%d%d%d caught %d\n", seen[0], seen[1], seen[2], seen[3], seen[4], caught);
+      CHECK(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && g.fish == caught && caught > 0);
+    }
     puts("OK");
     return 0;
 }
